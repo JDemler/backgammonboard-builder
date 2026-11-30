@@ -1,5 +1,5 @@
 // Dimensioned 2D drawings (SVG strings) generated from the model.
-import { fmt, pinPolys, tailPolys } from './model.js';
+import { fmt, pinPolys, tailPolys, wallProfile, panelEdge } from './model.js';
 
 let uid = 0;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -71,44 +71,63 @@ class Sheet {
   }
 }
 
-/** Wall ↔ bottom joint (the interlocking grooves), cross-section, large scale. */
+/** Wall ↔ bottom joint, cross-section, large scale. */
 export function jointDetail(D) {
-  const { t, k, r, s, g, tb } = D;
+  const { t, k, r1, r2, s, tb } = D, J = D.joint;
   const felt = D.p.feltT;
-  const xR = t + 12, yTop = tb + felt + 8, gw = r - s;
-  const S = new Sheet({ x0: -7, x1: xR + 1, y0: -5.5, y1: yTop, width: 460, pad: [34, 70, 14, 44] });
+  const xR = t + 12, yTop = tb + felt + 8;
+  const rows = J.type === 'latches' ? 3 : 2;                 // dimension rows below the table
+  const mmPerPx = (xR + 8) / (460 - 70 - 44);
+  const S = new Sheet({ x0: -7, x1: xR + 1, y0: -(rows * 20 + 16) * mmPerPx, y1: yTop, width: 460, pad: [34, 70, 14, 44] });
 
-  S.path([[0, r], [t, r], [t, r + k], [gw, r + k], [gw, r + 2 * k], [t, r + 2 * k], [t, yTop], [0, yTop]], 'd-wood');
-  S.path([[xR, 0], [r, 0], [r, tb - 2 * k], [r + g, tb - 2 * k], [r + g, tb - k], [r, tb - k], [r, tb], [xR, tb]], 'd-panel');
+  S.path(wallProfile(D, [[t, yTop - r2], [0, yTop - r2]]).map(([w, v]) => [w, v + r2]), 'd-wood');
+  S.path(panelEdge(D, xR), 'd-panel');
   S.rect(t, tb, xR, tb + felt, 'd-felt');
   S.line(-1.5, yTop, t + 1.5, yTop, 'd-break');
   S.line(xR, -1, xR, tb + felt + 1, 'd-break');
   S.line(-6, 0, xR, 0, 'd-ground');
 
+  const deepest = Math.max(...J.panel.map((b) => b[2]));
   S.text(t / 2, (yTop + tb + felt) / 2, 'wall', { cls: 'd-lbl', dy: 4 });
-  S.text((r + g + xR) / 2, tb / 2, 'bottom', { cls: 'd-lbl', dy: 4 });
+  S.text((Math.max(deepest, t) + xR) / 2, tb / 2, 'bottom', { cls: 'd-lbl', dy: 4 });
   S.text((t + xR) / 2, tb + felt / 2, 'felt', { cls: 'd-lbl d-lbl-light', dy: 4 });
 
   S.dimH(0, t, yTop, `t ${fmt(t)}`, -16);
-  S.dimH(0, r, 0, `r ${fmt(r)}`, 18);
-  S.dimH(r, r + g, 0, `g ${fmt(g)} = blade height`, 38);
-  S.dimV(0, r, 0, `r ${fmt(r)}`, -16);
-  S.dimV(r, r + k, 0, `k ${fmt(k)}`, -16);
-  S.dimV(r + k, r + 2 * k, 0, `k ${fmt(k)}`, -16);
-  S.dimV(0, tb, xR, `${fmt(tb)} = r + 2k`, 14);
+  S.dimH(0, r1, 0, `r1 ${fmt(r1)}`, 18);
+  S.dimV(0, r2, 0, `r2 ${fmt(r2)}`, -16);
+  S.dimV(r2, r2 + k, 0, `k ${fmt(k)}`, -16);
   S.dimV(tb, tb + felt, xR, `felt ${fmt(felt)}`, 14);
-  if (s > 0) {
-    S.leader(gw + s / 2, r + 1.5 * k, -26, -38, `s ${fmt(s)}`);
-    S.leader(t + s / 2, r + 0.5 * k, 34, 22, `s ${fmt(s)}`);
+
+  let title, note;
+  if (J.type === 'latches') {
+    S.dimV(0, tb, xR, `${fmt(tb)} = r2 + k`, 14);
+    S.dimH(r1, r1 + J.a, 0, `wall latch ${fmt(J.a)}`, 38);
+    S.dimH(t - J.b, t, 0, `bottom latch ${fmt(J.b)}`, 58);
+    if (s > 0) S.leader(r1 + J.a + s / 2, r2 + k / 2, -26, -38, `s ${fmt(s)}`);
+    const one = Math.abs(J.a - J.b) < 1e-9;
+    title = 'Detail — wall / bottom joint: stepped lap (section, any wall)';
+    note = `Sacrificial fence touching the blade, so each pass cuts exactly k = ${fmt(k)} mm. `
+      + (one ? `One blade height for walls and bottom: ${fmt(J.gWall)} mm (latch + s). `
+        : `Walls: blade ${fmt(J.gWall)} mm (bottom latch + s). Bottom: blade ${fmt(J.gPanel)} mm (wall latch + s). `)
+      + `Wall latch + s + bottom latch = t − r1. The walls sit on the bottom's ${fmt(r2)} mm lip; nothing hooks, so the bottom is glued in.`;
+  } else {
+    S.dimV(r2 + k, r2 + 2 * k, 0, `k ${fmt(k)}`, -16);
+    S.dimV(0, tb, xR, `${fmt(tb)} = r2 + 2k`, 14);
+    S.dimH(r1, r1 + J.gPanel, 0, `g ${fmt(J.gPanel)} = blade height`, 38);
+    if (s > 0) {
+      S.leader(r1 - s / 2, r2 + 1.5 * k, -26, -38, `s ${fmt(s)}`);
+      S.leader(t + s / 2, r2 + 0.5 * k, 34, 22, `s ${fmt(s)}`);
+    }
+    title = 'Detail — wall / bottom joint: interlocking grooves (section, any wall)';
+    note = `One table-saw setup cuts both grooves: fence ${fmt(k)} mm from the blade, blade ${fmt(J.gWall)} mm high. `
+      + 'Walls: inside face down, bottom edge on the fence. Bottom: on edge, top face against the fence, all four edges.';
   }
-  return S.svg('Detail — wall / bottom joint (section, any wall)',
-    `One table-saw setup cuts both grooves: fence ${fmt(k)} mm from the blade, blade ${fmt(g)} mm high. `
-    + 'Walls: inside face down, bottom edge on the fence. Bottom: on edge, top face against the fence, all four edges.');
+  return S.svg(title, note);
 }
 
 /** Dovetail layout: tail board outside face + pin board end grain. */
 export function dovetailDrawing(D) {
-  const { t, h, k, r, s, dt } = D;
+  const { t, h, dt } = D, J = D.joint;
   if (!dt.valid) return '<p class="warn">Dovetail layout does not fit the wall height — see the checks.</p>';
   const tailLen = t + 20, pinX0 = tailLen + 18;
   const S = new Sheet({ x0: -1, x1: pinX0 + t + 1, y0: 0, y1: h, width: 460, pad: [40, 66, 30, 62] });
@@ -118,12 +137,11 @@ export function dovetailDrawing(D) {
   pts.push([t, h], [tailLen, h]);
   S.path(pts, 'd-wood');
   S.line(t, 0, t, h, 'd-scribe');
-  S.line(t, k, tailLen, k, 'd-hidden');
-  S.line(t, 2 * k, tailLen, 2 * k, 'd-hidden');
+  for (const v of new Set(J.wall.map((b) => b[1]))) S.line(t, v, tailLen, v, 'd-hidden');
   S.text(tailLen, h, 'tail board — outside face', { anchor: 'end', dy: -26, cls: 'd-cap' });
 
   for (const poly of pinPolys(D)) S.path(poly.map(([w, v]) => [pinX0 + w, v]), 'd-endgrain');
-  S.rect(pinX0 + (r - s), k, pinX0 + t, 2 * k, 'd-cut');
+  for (const [v0, v1, wm] of J.wall) if (wm < t - 1e-9) S.rect(pinX0 + Math.max(0, wm), v0, pinX0 + t, v1, 'd-cut');
   S.text(pinX0 + t / 2, h, 'pin board — end', { dy: -26, cls: 'd-cap' });
   S.text(pinX0, 0, 'out', { dy: 13, cls: 'd-dt' });
   S.text(pinX0 + t, 0, 'in', { dy: 13, cls: 'd-dt' });
@@ -136,22 +154,23 @@ export function dovetailDrawing(D) {
   return S.svg(`Dovetails — ${dt.n} tail${dt.n > 1 ? 's' : ''}, 1:${fmt(dt.ratio)} (${fmt(dt.angleDeg)}°)`,
     `Measured on the outside face (left chain). Tails ${fmt(dt.tailW)} → ${fmt(dt.tailBase)} mm, pins ${fmt(dt.pin)} → ${fmt(dt.pinBase)} mm, `
     + `taper ${fmt(dt.taper, 2)} mm per side. Baseline = wall thickness ${fmt(t)} mm. `
-    + `The bottom groove (dashed) runs out inside the bottom half-pin; in the pin board it shows as a ${fmt(k)} × ${fmt(t - r + s)} mm slot on the outside — plug it or stop the groove.`);
+    + `The bottom ${J.cuts[0].name} (dashed) runs out inside the bottom half-pin; in the pin board it shows on the outside `
+    + `as a ${J.cuts.map((c) => `${fmt(c.h)} × ${fmt(c.depth)}`).join(' + ')} mm notch — stop it ${fmt(Math.max(0, J.stop))} mm short or plug it.`);
 }
 
 /** Cross-section through the closed box (across X, at mid length). */
 export function sectionDrawing(D) {
-  const { W, H, t, k, r, s, g, tb, p } = D;
+  const { W, H, t, r2, tb, p } = D;
   const S = new Sheet({ x0: 0, x1: W, y0: 0, y1: 2 * H, width: 460, pad: [16, 92, 34, 16] });
   const tray = (flip) => {
     const Y = (y) => (flip ? 2 * H - y : y);
     const P = (pts, cls) => S.path(pts.map(([x, y]) => [x, Y(y)]), cls);
-    const wall = (x0, d) => P([[x0, r], [x0 + d * t, r], [x0 + d * t, r + k], [x0 + d * (r - s), r + k], [x0 + d * (r - s), r + 2 * k],
-      [x0 + d * t, r + 2 * k], [x0 + d * t, H], [x0, H]], 'd-wood');
+    const prof = wallProfile(D);
+    const wall = (x0, d) => P(prof.map(([w, v]) => [x0 + d * w, r2 + v]), 'd-wood');
     wall(0, 1);
     wall(W, -1);
-    P([[r, 0], [W - r, 0], [W - r, tb - 2 * k], [W - r - g, tb - 2 * k], [W - r - g, tb - k], [W - r, tb - k], [W - r, tb],
-      [r, tb], [r, tb - k], [r + g, tb - k], [r + g, tb - 2 * k], [r, tb - 2 * k]], 'd-panel');
+    const edge = panelEdge(D, W / 2).slice(1, -1); // left edge, bottom → top
+    P([...edge.map(([x, y]) => [W - x, y]), ...edge.reverse()], 'd-panel');
     P([[D.x.field0, tb], [D.x.field1, tb], [D.x.field1, tb + p.feltT], [D.x.field0, tb + p.feltT]], 'd-felt');
     if (D.hasTray) {
       P([[D.x.div1, tb], [D.x.tray1, tb], [D.x.tray1, tb + p.feltT], [D.x.div1, tb + p.feltT]], 'd-felt');

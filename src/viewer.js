@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { pinPolys, tailPolys, position } from './model.js';
+import { pinPolys, tailPolys, position, wallProfile } from './model.js';
 
 const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const AX_UVW = [0, 1, 2]; // polygon in (u, v), extruded along w
@@ -156,42 +156,40 @@ class PrismBuilder {
   }
 }
 
-/** One wall in its own (u, v, w) frame: body + dovetails, with the bottom groove cut out. */
+/** One wall in its own (u, v, w) frame: body + dovetails, with the bottom joint (grooves / step) cut out. */
 function buildWall(D, wall) {
-  const { t, h, k } = D;
-  const gw = Math.max(0.05, D.r - D.s); // wood left outside the groove
+  const { t, h } = D, zone = D.joint.zone;
+  const bands = D.joint.wall.map(([v0, v1, wm]) => [v0, v1, Math.max(0.05, Math.min(t, wm))]);
   const len = wall.len;
   const B = new PrismBuilder();
-  // Split every piece into three height bands; the middle band (the groove) keeps only w ∈ [0, gw].
+  // Pieces reaching into the joint zone are split into height bands; each band keeps only w ∈ [0, wMax].
   const bandsUV = (poly, w0, w1) => { // poly in (u, v), extruded along w
-    B.prism(clipBox(poly, -BIG, BIG, -BIG, k), w0, w1, AX_UVW);
-    B.prism(clipBox(poly, -BIG, BIG, k, 2 * k), w0, Math.min(w1, gw), AX_UVW);
-    B.prism(clipBox(poly, -BIG, BIG, 2 * k, BIG), w0, w1, AX_UVW);
+    for (const [v0, v1, wm] of bands) B.prism(clipBox(poly, -BIG, BIG, v0, v1), w0, Math.min(w1, wm), AX_UVW);
+    B.prism(clipBox(poly, -BIG, BIG, zone, BIG), w0, w1, AX_UVW);
   };
   const bandsWV = (poly, u0, u1) => { // poly in (w, v), extruded along u
-    B.prism(clipBox(poly, -BIG, BIG, -BIG, k), u0, u1, AX_WVU);
-    B.prism(clipBox(poly, -BIG, gw, k, 2 * k), u0, u1, AX_WVU);
-    B.prism(clipBox(poly, -BIG, BIG, 2 * k, BIG), u0, u1, AX_WVU);
+    for (const [v0, v1, wm] of bands) B.prism(clipBox(poly, -BIG, wm, v0, v1), u0, u1, AX_WVU);
+    B.prism(clipBox(poly, -BIG, BIG, zone, BIG), u0, u1, AX_WVU);
   };
 
   // Single closed solids wherever possible (no internal faces → clean section caps).
   const minV = (poly) => Math.min(...poly.map((q) => q[1]));
-  B.prism([[0, 0], [t, 0], [t, k], [gw, k], [gw, 2 * k], [t, 2 * k], [t, h], [0, h]], t, len - t, AX_WVU);
+  B.prism(wallProfile(D, [[t, h], [0, h]]), t, len - t, AX_WVU);
   for (const end of [0, 1]) {
     if (wall.joint === 'tail') {
       const uEnd = end ? len : 0, uBase = end ? len - t : t;
       const polys = D.dt.valid ? tailPolys(D, uEnd, uBase) : [[[uEnd, 0], [uBase, 0], [uBase, h], [uEnd, h]]];
       for (const poly of polys) {
-        if (minV(poly) >= 2 * k - 1e-9) B.prism(poly, 0, t, AX_UVW);
+        if (minV(poly) >= zone - 1e-9) B.prism(poly, 0, t, AX_UVW);
         else bandsUV(poly, 0, t);
       }
     } else {
       const u0 = end ? len - t : 0;
       pinPolys(D).forEach((poly, i) => {
         const top = Math.min(poly[2][1], poly[3][1]);
-        if (i === 0 && top > 2 * k + 1e-6) { // bottom half-pin with the groove notch
-          B.prism([[0, 0], [t, 0], [t, k], [gw, k], [gw, 2 * k], [t, 2 * k], poly[2], poly[3]], u0, u0 + t, AX_WVU);
-        } else if (minV(poly) >= 2 * k - 1e-9) B.prism(poly, u0, u0 + t, AX_WVU);
+        if (i === 0 && top > zone + 1e-6) { // bottom half-pin with the joint notch
+          B.prism(wallProfile(D, [poly[2], poly[3]]), u0, u0 + t, AX_WVU);
+        } else if (minV(poly) >= zone - 1e-9) B.prism(poly, u0, u0 + t, AX_WVU);
         else bandsWV(poly, u0, u0 + t);
       });
     }
@@ -199,12 +197,14 @@ function buildWall(D, wall) {
   return B;
 }
 
-/** Bottom panel as one closed solid: full slab with a groove (k high, g deep) around all four edges. */
+/**
+ * Bottom panel as one closed solid: a stack of horizontal bands, each inset from the box's outer
+ * faces by its own amount (the edge profile of the joint), joined by horizontal rings.
+ */
 function buildPanel(D) {
-  const { r, k, g, tb, W, L } = D;
+  const { tb, W, L } = D, bands = D.joint.panel;
   const B = new PrismBuilder();
-  const o = [r, W - r, r, L - r], n = [r + g, W - r - g, r + g, L - r - g]; // [x0, x1, z0, z1]
-  const ya = tb - 2 * k, yb = tb - k;
+  const Q = (d) => [d, W - d, d, L - d]; // [x0, x1, z0, z1]
   const rect = (q, y) => [[q[0], y, q[2]], [q[1], y, q[2]], [q[1], y, q[3]], [q[0], y, q[3]]];
   const sides = (q, y0, y1) => {
     const [x0, x1, z0, z1] = q;
@@ -213,17 +213,18 @@ function buildPanel(D) {
     B.face([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0, 0, -1]);
     B.face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
   };
-  const ring = (y, ny) => {
-    const A = rect(o, y), C = rect(n, y);
+  const ring = (qa, qb, y, ny) => {
+    const A = rect(qa, y), C = rect(qb, y);
     for (let i = 0; i < 4; i++) B.face([A[i], A[(i + 1) % 4], C[(i + 1) % 4], C[i]], [0, ny, 0]);
   };
-  B.face(rect(o, 0), [0, -1, 0]);
-  B.face(rect(o, tb), [0, 1, 0]);
-  sides(o, 0, ya);
-  sides(o, yb, tb);
-  sides(n, ya, yb);
-  ring(ya, 1);   // groove floor
-  ring(yb, -1);  // groove ceiling
+  B.face(rect(Q(bands[0][2]), 0), [0, -1, 0]);
+  B.face(rect(Q(bands.at(-1)[2]), tb), [0, 1, 0]);
+  bands.forEach(([y0, y1, d], i) => {
+    sides(Q(d), y0, y1);
+    const next = bands[i + 1];
+    // narrower band above → this band's top shows (groove floor); wider → its underside (groove ceiling)
+    if (next && Math.abs(next[2] - d) > 1e-9) ring(Q(d), Q(next[2]), y1, next[2] > d ? 1 : -1);
+  });
   return B;
 }
 

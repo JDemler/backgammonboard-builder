@@ -91,6 +91,15 @@ function syncForm() {
     if (!row) continue;
     for (const el of $$('input, select', row)) el.value = params[d.key];
   }
+  syncVisibility();
+}
+
+/** Hide parameters that don't apply to the current choices (e.g. the wall latch for the grooves). */
+function syncVisibility() {
+  for (const d of PARAMS) {
+    const row = d.when && $(`.prow[data-key="${d.key}"]`);
+    if (row) row.hidden = !d.when(params);
+  }
 }
 
 function set(key, value) {
@@ -114,6 +123,7 @@ function update() {
   renderBom(D, B);
   renderDrawings(D);
   renderNotes(D, B);
+  syncVisibility();
   persist();
 }
 
@@ -139,8 +149,8 @@ function renderSummary(D, B, C) {
     <section class="card muted-card"><h3>How the depth is derived</h3>
       <p>Stack: ${p.stackCount} × ${fmt(p.checkerT)} + ${fmt(p.stackClear)} clearance = ${fmt(D.stackH)} mm,
       ${p.stackMode === 'closed' ? 'shared by both halves when closed' : 'in each half'} → felt to rim ${fmt(D.playDepth)} mm.
-      Wall height h = ${fmt(D.playDepth)} + felt ${fmt(p.feltT)} + 2k ${fmt(2 * D.k)} = ${fmt(D.h)} mm.
-      Half height H = r ${fmt(D.r)} + h = ${fmt(D.H)} mm.</p>
+      Wall height h = ${fmt(D.playDepth)} + felt ${fmt(p.feltT)} + ${D.joint.type === 'latches' ? 'k' : '2k'} ${fmt(D.joint.zone)} = ${fmt(D.h)} mm.
+      Half height H = r2 ${fmt(D.r2)} + h = ${fmt(D.H)} mm.</p>
       <p>"5 checkers on top of each other" is read as a stack that must fit inside the <i>closed</i> box.
       If you meant each open half, switch <i>Depth &amp; felt → That stack must fit…</i>. Checkers per point (in a row) is a separate setting.</p>
     </section>`;
@@ -176,25 +186,66 @@ function renderDrawings(D) {
   $('#tab-drawings').innerHTML = bar + topDrawing(D) + jointDetail(D) + dovetailDrawing(D) + sectionDrawing(D);
 }
 
+/** Build steps for the wall ↔ bottom joint: saw steps (the last one goes after the dovetails) and glue-up steps. */
+function jointSteps(D) {
+  const { t, k, r1, r2, s } = D, J = D.joint;
+  const notch = J.cuts.map((c) => `${fmt(c.h)} × ${fmt(c.depth)}`).join(' + ');
+  const cut = J.cuts[0].name;
+  const ends = [`${cut[0].toUpperCase()}${cut.slice(1)} ends in the pin boards`, `The through-${cut} exits in the bottom half-pin and shows on the outside of the tail board as a ${notch} mm notch (4 per half). `
+    + `Stop it ${fmt(Math.max(0, J.stop))} mm short of each end in the pin boards (router), or glue in a long-grain plug after glue-up.`];
+  if (J.type === 'grooves') {
+    return {
+      cut,
+      saw: [
+        ['One saw setup for all grooves', `Fence ${fmt(k)} mm from the blade (= kerf), blade height ${fmt(J.gWall)} mm (= t − r1 + s). Test on scrap: two grooved offcuts must interlock snugly.`],
+        ['Groove the walls', `Inside face down, bottom edge against the fence. Gives a ${fmt(k)} mm groove ${fmt(k)} mm above the bottom edge and a ${fmt(k)} mm lip below it.`],
+        ['Groove the bottom panels', `On edge, top (felt) face against the fence, all four edges. Gives a ${fmt(k)} mm tongue at the top and a ${fmt(k)} mm groove below it.`],
+        ends,
+      ],
+      glue: [['Dry fit, then glue up', 'The bottom floats: put a dab of glue only in the middle of its two end-grain edges (the short ends), so it stays centred and can move.']],
+    };
+  }
+  const one = Math.abs(J.a - J.b) < 1e-9;
+  return {
+    cut,
+    saw: [
+      ['Saw setup', `Sacrificial fence touching the blade, so one pass cuts exactly k = ${fmt(k)} mm (the kerf). `
+        + (one ? `Both latches are ${fmt(J.a)} mm, so one blade height does walls and bottoms: ${fmt(J.gWall)} mm (= latch + s).`
+          : `Only the blade height changes: ${fmt(J.gWall)} mm for the walls, ${fmt(J.gPanel)} mm for the bottoms.`)
+        + ' Test on scrap: a wall offcut must sit on a bottom offcut with the faces flush and the gap s inside.'],
+      ['Step the walls', `Inside face down, bottom edge against the fence, blade ${fmt(J.gWall)} mm (= bottom latch ${fmt(J.b)} + s). `
+        + `Leaves ${fmt(r1 + J.a)} mm of the wall's thickness at the bottom edge; it sits on the bottom's lip.`],
+      ['Step the bottom panels', `On edge, top (felt) face against the fence, blade ${fmt(J.gPanel)} mm (= wall latch ${fmt(J.a)} + s), all four edges. `
+        + `Leaves a ${fmt(r2)} mm lip that sticks out ${fmt(J.gPanel)} mm.`],
+      ends,
+    ],
+    glue: [
+      ['Glue up the walls', 'Dovetails only — the bottom goes in afterwards, from below (or with the glue-up, it just sits under the walls).'],
+      ['Fit the bottom', `Push it up into the walls' steps until the walls sit on its lip; ${fmt(s)} mm free along each long edge. The lap does not hook, so glue holds it: `
+        + 'glue only over the middle ~50 mm of each short end (that glue line runs across the grain, so keep it short) — it stays centred and can move. '
+        + `For a sturdier hold add 2–3 small screws per long side from below, ${fmt(t - J.b / 2)} mm in from the outside (through the full thickness), in slots across the grain, up into the walls.`],
+    ],
+  };
+}
+
 function renderNotes(D) {
-  const { p, t, k, r, s, g, h, tb, dt } = D;
+  const { p, t, r1, h, tb, dt } = D;
+  const J = jointSteps(D);
   const run = 2 * D.L + 2 * D.W + 3 * 4 + 2 * 25;
   const chain = [p.dtHalfBot, ...dt.tails.flatMap(([a, b], i) => (i ? [p.dtPin, b - a] : [b - a])), p.dtHalfTop].map((x) => fmt(x)).join(' | ');
   const tailsOn = p.tailsOn === 'long' ? 'Tails on the long walls (hinge + front), pins on the end walls' : 'Tails on the end walls, pins on the long walls (hinge + front)';
   const steps = [
-    ['Mill the stock', `Walls ${fmt(t)} × ${fmt(h)} mm. For each half rip one board ≥ ${fmt(run, 0)} mm long and cut the walls in sequence (front → end → hinge → end) so the grain runs around the corners. Bottoms from the same wood, ${fmt(tb)} × ${fmt(D.L - 2 * r)} × ${fmt(D.W - 2 * r)} mm, grain along the long side — quartersawn if you can, and pick nice boards: the bottom shows through the points.`],
-    ['One saw setup for all grooves', `Fence ${fmt(k)} mm from the blade (= kerf), blade height ${fmt(g)} mm (= t − r + s). Test on scrap: two grooved offcuts must interlock snugly.`],
-    ['Groove the walls', `Inside face down, bottom edge against the fence. Gives a ${fmt(k)} mm groove ${fmt(k)} mm above the bottom edge and a ${fmt(k)} mm lip below it.`],
-    ['Groove the bottom panels', `On edge, top (felt) face against the fence, all four edges. Gives a ${fmt(k)} mm tongue at the top and a ${fmt(k)} mm groove below it.`],
-    ['Cut the dovetails', `${tailsOn}. Baseline ${fmt(t)} mm, slope 1:${fmt(dt.ratio)}. Layout from the bottom edge, outside face: ${chain} mm. The bottom half-pin hides the groove.`],
-    ['Groove ends in the pin boards', `The through-groove exits in the bottom half-pin and shows on the outside of the tail board as a ${fmt(k)} × ${fmt(t - r + s)} mm slot (4 per half). Glue in a small long-grain plug (${fmt(k)} × ${fmt(t - r + s)} × ${fmt(r)} mm) after glue-up, or stop those grooves ${fmt(r)} mm short with a router.`],
+    ['Mill the stock', `Walls ${fmt(t)} × ${fmt(h)} mm. For each half rip one board ≥ ${fmt(run, 0)} mm long and cut the walls in sequence (front → end → hinge → end) so the grain runs around the corners. Bottoms from the same wood, ${fmt(tb)} × ${fmt(D.L - 2 * r1)} × ${fmt(D.W - 2 * r1)} mm, grain along the long side — quartersawn if you can, and pick nice boards: the bottom shows through the points.`],
+    ...J.saw.slice(0, -1),
+    ['Cut the dovetails', `${tailsOn}. Baseline ${fmt(t)} mm, slope 1:${fmt(dt.ratio)}. Layout from the bottom edge, outside face: ${chain} mm. The bottom half-pin hides the ${J.cut}.`],
+    J.saw.at(-1),
     p.barStrip > 0 ? ['Bar strip', `Glue the ${fmt(p.barStrip)} × ${fmt(D.innerDepth)} × ${fmt(D.innerZ)} mm strip to the hinge wall only — not to the bottom panel, which must stay free.`] : null,
     D.hasTray ? ['Bear-off tray', `Fit the ${fmt(p.dividerT)} mm divider between the end walls (glue to the end walls only, not to the bottom).`
       + (D.tray.crosses.length ? ` After the felt is in, glue the ${D.tray.crosses.length} cross dividers per half between divider and front wall — they stand on the felt.` : '')
       + (D.tray.rack ? ` Then the ribs: ${p.rackPer} per compartment, ${fmt(D.tray.rack.Lc)} mm compartments; position them with a spacer block so the checkers lean ${fmt(D.tray.rack.angleDeg, 0)}°.` : '')
       + ` The middle bay (${fmt(p.bayLen)} mm) takes the doubling cube on one side and the dice on the other.`] : null,
-    ['Pre-finish the bottoms', 'Sand and finish both faces of each bottom before glue-up (equal finish on both sides keeps it flat). The top is visible through the point cut-outs, and a pre-finished panel shows no bare stripe when it shrinks.'],
-    ['Dry fit, then glue up', 'The bottom floats: put a dab of glue only in the middle of its two end-grain edges (the short ends), so it stays centred and can move.'],
+    ['Pre-finish the bottoms', `Sand and finish both faces of each bottom before ${D.joint.type === 'latches' ? 'fitting it' : 'glue-up'} (equal finish on both sides keeps it flat). The top is visible through the point cut-outs, and a pre-finished panel shows no bare stripe when it shrinks.`],
+    ...J.glue,
     ['Flatten the rims & drill the hinges', `Plane/sand both rims flat so the closed box shows no gap. Bore Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)} mm into both hinge-wall rims, centre ${fmt(p.hingeOffset)} mm from the outside face, at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm from the far end. Mark both halves from one story stick. Verify edge distance and depth against your hinge's datasheet first.`],
     ['Finish', 'Ease the edges, sand, oil or wax the box.'],
     ['Cut the felt', `Two ground felts ${fmt(D.fieldX)} × ${fmt(D.innerZ)} mm, each with 12 triangular cut-outs ${fmt(D.pointBase)} × ${fmt(D.pl)} mm (Drawings → felt template, 1:1). A laser cutter gives the cleanest edges; otherwise a sharp knife against a hardboard or MDF template.`

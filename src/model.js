@@ -18,7 +18,7 @@ export const GROUPS = [
   { id: 'box', title: 'Box' },
   { id: 'tray', title: 'Bear-off tray, cube & dice' },
   { id: 'dovetail', title: 'Dovetails' },
-  { id: 'bottom', title: 'Bottom — interlocking grooves' },
+  { id: 'bottom', title: 'Bottom joint' },
   { id: 'hinge', title: 'Hinges (Einbohrscharniere)' },
   { id: 'material', title: 'Material & look' },
 ];
@@ -87,12 +87,21 @@ export const PARAMS = [
   num('dtPin', 'dovetail', 'Pin width (narrow side)', 3.5, 1, 20, 0.5),
   num('dtHalfTop', 'dovetail', 'Top half-pin (narrow side)', 5, 1, 20, 0.5),
   num('dtHalfBot', 'dovetail', 'Bottom half-pin (narrow side)', 7, 1, 25, 0.5,
-    { help: 'Hides the bottom groove — should be ≥ 2 × kerf + 1' }),
+    { help: 'Hides the bottom joint — should be ≥ joint height + 1 (2k + 1 for the grooves, k + 1 for the lap)' }),
 
-  num('kerf', 'bottom', 'Saw blade kerf k', 2.5, 1.5, 4, 0.1, { help: 'Measure your blade. Fence-to-blade distance = k' }),
-  num('reveal', 'bottom', 'Reveal r', 4, 0.5, 8, 0.5, { help: 'Shadow gap around the bottom; panel thickness = r + 2k' }),
-  num('smidge', 'bottom', 'Extra groove depth s', 1.5, 0, 4, 0.1,
-    { help: 'The article\'s "smidge": room for the bottom to swell. Blade height = t − r + s' }),
+  {
+    key: 'bottomJoint', group: 'bottom', label: 'Joint', type: 'select', def: 'grooves',
+    options: [
+      ['grooves', 'interlocking grooves — one saw setup'],
+      ['latches', 'stepped lap — two latches, one k'],
+    ],
+  },
+  num('kerf', 'bottom', 'Saw blade kerf k', 2.5, 1.5, 4, 0.1, { help: 'Measure your blade. Every groove / step is one kerf high' }),
+  num('reveal', 'bottom', 'Reveal r1 — inset', 4, 0.5, 12, 0.5, { help: 'The bottom\'s edge sits r1 in from the outside faces' }),
+  num('reveal2', 'bottom', 'Reveal r2 — height', 4, 0.5, 12, 0.5, { help: 'The walls stand r2 above the table (the bottom\'s lip below them)' }),
+  num('smidge', 'bottom', 'Clearance s', 1.5, 0, 4, 0.1, { help: 'Room for the bottom to swell' }),
+  num('latchWall', 'bottom', 'Wall latch (0 = both latches equal)', 0, 0, 30, 0.5,
+    { help: 'How far each wall sits on the bottom\'s lip. Bottom latch = t − r1 − s − this', when: (p) => p.bottomJoint === 'latches' }),
   num('movementPct', 'bottom', 'Bottom: seasonal movement', 0.7, 0, 3, 0.1,
     { unit: '%', help: 'Across the grain. ≈ 0.5–0.8 % quartersawn, 1–1.5 % flatsawn' }),
 
@@ -150,7 +159,7 @@ const RIB_T = 1.5, RIB_H = 5; // rack ribs: thin strips the checkers' lower edge
 
 export function compute(input) {
   const p = sanitize(input);
-  const t = p.wallT, k = p.kerf, r = p.reveal, s = p.smidge;
+  const t = p.wallT, k = p.kerf, r1 = p.reveal, r2 = p.reveal2, s = p.smidge;
   const R = p.checkerDia / 2;
 
   // Playing field
@@ -162,14 +171,14 @@ export function compute(input) {
   const hasTray = p.trayW > 0;
   const innerX = p.barStrip + fieldX + (hasTray ? p.dividerT + p.trayW : 0);
 
-  // Depth. The wall reaches 2k below the panel's top face (lip + groove of the joint).
+  // Depth. The wall reaches `joint.zone` below the panel's top face (2k for the grooves).
   const stackH = p.stackCount * p.checkerT + p.stackClear;
   const playDepth = (p.stackMode === 'closed' ? stackH / 2 : stackH) + p.extraDepth; // felt top → rim
   const innerDepth = playDepth + p.feltT;   // panel top → rim
-  const h = innerDepth + 2 * k;             // wall height
-  const tb = r + 2 * k;                     // bottom panel thickness
-  const g = t - r + s;                      // groove depth in walls and panel = blade height
-  const H = r + h;                          // one half: panel underside → rim
+  const joint = jointLayout(p, t, k, r1, r2, s);
+  const tb = joint.tb;                      // bottom panel thickness
+  const h = innerDepth + joint.zone;        // wall height
+  const H = r2 + h;                         // one half: panel underside → rim
 
   const W = innerX + 2 * t;
   const L = innerZ + 2 * t;
@@ -179,7 +188,7 @@ export function compute(input) {
   x.div0 = x.field1;
   x.div1 = x.div0 + (hasTray ? p.dividerT : 0);
   x.tray1 = W - t;
-  const y = { panelBottom: 0, wallBottom: r, panelTop: tb, felt: tb + p.feltT, rim: H };
+  const y = { panelBottom: 0, wallBottom: r2, panelTop: tb, felt: tb + p.feltT, rim: H };
 
   // Dovetail layout, measured on the outside face of the pin board (tails widest there).
   const n = p.dtTails, m = 1 / p.dtRatio, taper = t * m;
@@ -204,10 +213,10 @@ export function compute(input) {
   const shortJoint = longJoint === 'tail' ? 'pin' : 'tail';
   // Wall frames: u = up × w keeps every frame right-handed.
   const walls = [
-    { id: 'hinge', name: 'Hinge wall', len: L, joint: longJoint, origin: [0, r, L], u: [0, 0, -1], w: [1, 0, 0], explode: [-1, 0, 0] },
-    { id: 'front', name: 'Front wall', len: L, joint: longJoint, origin: [W, r, 0], u: [0, 0, 1], w: [-1, 0, 0], explode: [1, 0, 0] },
-    { id: 'far', name: 'Far end wall', len: W, joint: shortJoint, origin: [0, r, 0], u: [1, 0, 0], w: [0, 0, 1], explode: [0, 0, -1] },
-    { id: 'near', name: 'Near end wall', len: W, joint: shortJoint, origin: [W, r, L], u: [-1, 0, 0], w: [0, 0, -1], explode: [0, 0, 1] },
+    { id: 'hinge', name: 'Hinge wall', len: L, joint: longJoint, origin: [0, r2, L], u: [0, 0, -1], w: [1, 0, 0], explode: [-1, 0, 0] },
+    { id: 'front', name: 'Front wall', len: L, joint: longJoint, origin: [W, r2, 0], u: [0, 0, 1], w: [-1, 0, 0], explode: [1, 0, 0] },
+    { id: 'far', name: 'Far end wall', len: W, joint: shortJoint, origin: [0, r2, 0], u: [1, 0, 0], w: [0, 0, 1], explode: [0, 0, -1] },
+    { id: 'near', name: 'Near end wall', len: W, joint: shortJoint, origin: [W, r2, L], u: [-1, 0, 0], w: [0, 0, -1], explode: [0, 0, 1] },
   ];
 
   // Points: tray A = right half (points 1–6 near, 19–24 far), tray B = left half (7–12 near, 13–18 far).
@@ -259,10 +268,77 @@ export function compute(input) {
   const tray = trayLayout(p, { t, L, R, innerZ, hasTray, x, yFelt: y.felt, playDepth });
 
   return {
-    p, t, k, r, s, g, h, tb, H, W, L, R, pw, pl, pointBase, fieldX, innerX, innerZ, hasTray,
+    p, t, k, r1, r2, s, joint, h, tb, H, W, L, R, pw, pl, pointBase, fieldX, innerX, innerZ, hasTray,
     stackH, playDepth, innerDepth, closedInterior: 2 * playDepth,
     barWidth: 2 * (t + p.barStrip), x, y, dt, hinge, walls, points, checkers, stacks, tray,
   };
+}
+
+/**
+ * Wall ↔ bottom joint, as section profiles (x measured inwards from the box's outer face):
+ *   wall:  bands [v0, v1, wMax] up from the wall's bottom edge to `zone`; in each band the wall keeps
+ *          w ∈ [0, wMax]. Above `zone` it has its full thickness t.
+ *   panel: bands [y0, y1, inset] up from the panel's underside to tb; the panel spans x ≥ inset.
+ * The bottom's edge is r1 in from the outside, the walls stand r2 above the table.
+ * grooves: one saw setup (fence k, blade t − r1 + s); wall lip and bottom tongue hook t − r1.
+ * latches (stepped lap): one k-high step in each part. The wall sits on the bottom's r2 lip
+ * (wall latch a) and the bottom reaches under the wall (bottom latch b); a + s + b = t − r1.
+ * Nothing hooks: the bottom is held by glue (and screws).
+ */
+function jointLayout(p, t, k, r1, r2, s) {
+  const full = t - r1;
+  if (p.bottomJoint === 'latches') {
+    const room = full - s;                                   // wall latch + bottom latch
+    const a = p.latchWall > 0 ? Math.min(p.latchWall, room) : room / 2;
+    const b = room - a;
+    return {
+      type: 'latches', tb: r2 + k, zone: k, full, room, a, b, clipped: p.latchWall > room,
+      gWall: b + s,              // step in the wall, from its inside face = blade height
+      gPanel: a + s,             // step in the bottom, from its edge = blade height
+      stop: r1 + a,              // the bottom's upper part never comes closer to the outside than this
+      wall: [[0, k, r1 + a]],
+      panel: [[0, r2, r1], [r2, r2 + k, r1 + a + s]],
+      cuts: [{ name: 'step', h: k, depth: b + s }],
+    };
+  }
+  return {
+    type: 'grooves', tb: r2 + 2 * k, zone: 2 * k, full, a: full, b: full,
+    gWall: full + s, gPanel: full + s,
+    skin: r1 - s,              // wood left outside the wall groove
+    stop: r1 - s,
+    wall: [[0, k, t], [k, 2 * k, r1 - s]],
+    panel: [[0, r2, r1], [r2, r2 + k, t + s], [r2 + k, r2 + 2 * k, r1]],
+    cuts: [{ name: 'groove', h: k, depth: full + s }],
+  };
+}
+
+/**
+ * The wall's section (w, v) with the joint cut out of its bottom, closed by `top`
+ * (default: the rim). Used for the wall body, the bottom half-pin and the drawings.
+ */
+export function wallProfile(D, top = [[D.t, D.h], [0, D.h]]) {
+  const { t } = D, J = D.joint;
+  const pts = [[0, 0]];
+  for (const [v0, v1, wm] of J.wall) { const w = Math.max(0.05, Math.min(t, wm)); pts.push([w, v0], [w, v1]); }
+  pts.push([t, J.zone], ...top);
+  return dedupe(pts);
+}
+
+/** Panel edge profile (x, y) for the section drawings: from (xFar, 0) along the edge to (xFar, tb). */
+export function panelEdge(D, xFar) {
+  const pts = [[xFar, 0]];
+  for (const [y0, y1, d] of D.joint.panel) pts.push([d, y0], [d, y1]);
+  pts.push([xFar, D.tb]);
+  return dedupe(pts);
+}
+
+function dedupe(pts) {
+  const out = [];
+  for (const q of pts) {
+    const l = out[out.length - 1];
+    if (!l || Math.abs(q[0] - l[0]) > 1e-9 || Math.abs(q[1] - l[1]) > 1e-9) out.push(q);
+  }
+  return out;
 }
 
 /**
@@ -430,13 +506,19 @@ export function bom(D) {
   const { p } = D;
   const longJ = D.walls[0].joint === 'tail' ? 'tails' : 'pins';
   const shortJ = longJ === 'tails' ? 'pins' : 'tails';
-  const groove = `groove ${fmt(D.k)} × ${fmt(D.g)} deep, ${fmt(D.k)} above bottom edge (inside)`;
+  const J = D.joint;
+  const groove = J.type === 'latches'
+    ? `step ${fmt(D.k)} high × ${fmt(J.gWall)} deep on the inside bottom edge`
+    : `groove ${fmt(D.k)} × ${fmt(J.gWall)} deep, ${fmt(D.k)} above bottom edge (inside)`;
+  const panelNotes = J.type === 'latches'
+    ? `shows through the point cut-outs; all 4 edges: step ${fmt(D.k)} high × ${fmt(J.gPanel)} deep on the top edge, leaving a ${fmt(D.r2)} mm lip the walls sit on`
+    : `shows through the point cut-outs; all 4 edges: tongue ${fmt(D.k)} thick at top, groove ${fmt(D.k)} × ${fmt(J.gPanel)} deep below it`;
 
   const parts = [
     { part: 'Hinge wall (long side)', qty: 2, l: D.L, w: D.h, t: D.t, material: 'Hardwood', notes: `${longJ} both ends; ${groove}; ${D.hinge.count} hinge bores Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)}` },
     { part: 'Front wall (long side)', qty: 2, l: D.L, w: D.h, t: D.t, material: 'Hardwood', notes: `${longJ} both ends; ${groove}` },
     { part: 'End wall (short side)', qty: 4, l: D.W, w: D.h, t: D.t, material: 'Hardwood', notes: `${shortJ} both ends; ${groove}` },
-    { part: 'Bottom panel', qty: 2, l: D.L - 2 * D.r, w: D.W - 2 * D.r, t: D.tb, material: 'Hardwood (same as walls), grain along L', notes: `shows through the point cut-outs; all 4 edges: tongue ${fmt(D.k)} thick at top, groove ${fmt(D.k)} × ${fmt(D.g)} deep below it` },
+    { part: 'Bottom panel', qty: 2, l: D.L - 2 * D.r1, w: D.W - 2 * D.r1, t: D.tb, material: 'Hardwood (same as walls), grain along L', notes: panelNotes },
   ];
   if (p.barStrip > 0) parts.push({ part: 'Bar strip', qty: 2, l: D.innerZ, w: D.innerDepth, t: p.barStrip, material: 'Hardwood', notes: 'glue to the hinge wall only, not to the panel' });
   if (D.hasTray) parts.push({ part: 'Bear-off divider', qty: 2, l: D.innerZ, w: D.innerDepth, t: p.dividerT, material: 'Hardwood', notes: `glue to the end walls only; tray ${fmt(p.trayW)} mm wide` });
@@ -466,11 +548,11 @@ export function bom(D) {
   const waste = 1 + p.waste / 100;
   const runPerTray = 2 * D.L + 2 * D.W + 3 * 4 + 2 * 25; // 3 saw cuts + trimming both ends
   const wallBoardW = Math.ceil(D.h + 5);
-  const panelArea = 2 * (D.L - 2 * D.r) * (D.W - 2 * D.r) / 1e6;
+  const panelArea = 2 * (D.L - 2 * D.r1) * (D.W - 2 * D.r1) / 1e6;
   const fieldFeltArea = felt.filter((f) => f.part.startsWith('Ground felt')).reduce((a, f) => a + f.qty * f.l * f.w, 0) / 1e6;
   const stock = [
     { item: 'Wall stock', size: `${fmt(D.t)} × ${wallBoardW} mm`, amount: `2 × ${fmt(runPerTray / 1000, 2)} m`, total: `${fmt((2 * runPerTray * waste) / 1000, 2)} m incl. waste`, notes: 'one continuous board per half so the grain wraps around the corners' },
-    { item: 'Bottom stock (same hardwood)', size: `${fmt(D.tb)} mm finished`, amount: `2 × ${fmt(D.L - 2 * D.r, 0)} × ${fmt(D.W - 2 * D.r, 0)}`, total: `${fmt(panelArea * waste, 2)} m² incl. waste`, notes: 'quartersawn if you can (half the movement); glue up with the grain along L, then thickness' },
+    { item: 'Bottom stock (same hardwood)', size: `${fmt(D.tb)} mm finished`, amount: `2 × ${fmt(D.L - 2 * D.r1, 0)} × ${fmt(D.W - 2 * D.r1, 0)}`, total: `${fmt(panelArea * waste, 2)} m² incl. waste`, notes: 'quartersawn if you can (half the movement); glue up with the grain along L, then thickness' },
   ];
   if (p.barStrip > 0 || D.hasTray) {
     const len = (p.barStrip > 0 ? 2 * D.innerZ : 0) + (D.hasTray ? 2 * D.innerZ : 0) + 2 * D.tray.crosses.length * (p.trayW + 5);
@@ -490,8 +572,9 @@ export function bom(D) {
 
   // Mass (mm³ → m³ = 1e-9)
   const perimeter = 2 * (D.L + D.W);
-  const wallVol = 2 * (2 * D.L * D.h * D.t + 2 * (D.W - 2 * D.t) * D.h * D.t - perimeter * D.k * (D.t - D.r + D.s));
-  const panelVol = 2 * ((D.L - 2 * D.r) * (D.W - 2 * D.r) * D.tb - 2 * (D.L + D.W - 4 * D.r) * D.k * D.g);
+  const cutArea = J.wall.reduce((a, [v0, v1, wm]) => a + Math.max(0, D.t - wm) * (v1 - v0), 0);
+  const wallVol = 2 * (2 * D.L * D.h * D.t + 2 * (D.W - 2 * D.t) * D.h * D.t - perimeter * cutArea);
+  const panelVol = 2 * J.panel.reduce((a, [y0, y1, d]) => a + (D.L - 2 * d) * (D.W - 2 * d) * (y1 - y0), 0);
   const stripVol = 2 * D.innerZ * D.innerDepth * (p.barStrip + (D.hasTray ? p.dividerT : 0));
   const feltVol = fieldFeltArea * 1e6 * p.feltT;
   const checkerVol = 30 * Math.PI * D.R * D.R * p.checkerT;
@@ -510,7 +593,7 @@ export function bom(D) {
 // ---------------------------------------------------------------- checks
 
 export function checks(D) {
-  const { p, dt, t, k, h } = D;
+  const { p, dt, t, h } = D, J = D.joint;
   const out = [];
   const add = (level, title, detail = '') => out.push({ level, title, detail });
 
@@ -519,10 +602,28 @@ export function checks(D) {
   else if (dt.tailBase < 3) add('warn', `Tails only ${fmt(dt.tailBase)} mm wide at the baseline`, 'Use fewer tails, a shallower slope, narrower pins or a taller wall.');
   else add('ok', `Dovetails: ${dt.n} tail${dt.n > 1 ? 's' : ''}, ${fmt(dt.tailW)} → ${fmt(dt.tailBase)} mm, pins ${fmt(dt.pin)} → ${fmt(dt.pinBase)} mm`);
 
-  if (p.dtHalfBot < 2 * k + 1) add('warn', 'Bottom half-pin smaller than the groove zone', `The groove (${fmt(2 * k)} mm from the bottom edge) would cut through a tail and show on the outside. Make it ≥ ${fmt(2 * k + 1)} mm.`);
+  const cut = J.type === 'latches' ? 'step' : 'groove';
+  if (p.dtHalfBot < J.zone + 1) add('warn', `Bottom half-pin smaller than the ${cut} zone`, `The ${cut} (${fmt(J.zone)} mm from the bottom edge) would cut through a tail and show on the outside. Make it ≥ ${fmt(J.zone + 1)} mm.`);
 
-  if (D.g <= 1.5) add('error', 'Reveal too large for the wall thickness', `Groove depth t − r + s is only ${fmt(D.g)} mm.`);
-  if (p.reveal - p.smidge < 0.5) add('warn', 'Outer skin at the wall groove is thin', `Only r − s = ${fmt(p.reveal - p.smidge)} mm of wood remains outside the groove.`);
+  // Bottom joint. Worst case: bottom made in the dry season, then swells the full amount, split over
+  // both long edges — and the other way round, made wet, it shrinks that much away from the walls.
+  const need = ((D.W - 2 * D.r1) * p.movementPct) / 100 / 2;
+  if (J.type === 'latches') {
+    if (J.a < 1 || J.b < 1) add('error', 'No room for both latches', `Wall latch + bottom latch = t − r1 − s = ${fmt(J.room)} mm; each needs at least 1 mm.`);
+    else {
+      if (J.clipped) add('info', `Wall latch limited to t − r1 − s = ${fmt(J.room)} mm`, 'There must be something left for the bottom latch.');
+      if (J.a - need < 2) add('warn', `Walls rest on only ${fmt(J.a - need)} mm of the bottom's lip when it has shrunk`, 'Make the wall latch longer.');
+      if (J.b - need < 2) add('warn', `The bottom reaches only ${fmt(J.b - need)} mm under the walls when it has shrunk`, 'Make the wall latch shorter (the bottom latch gets longer).');
+    }
+    if (D.r2 < 2) add('warn', `The bottom's lip is only r2 = ${fmt(D.r2)} mm thick`, 'Along the long sides it is short grain and carries the walls. Make r2 larger.');
+    add('info', 'The lap does not hook — the bottom is held by glue (and screws)', 'Glue it only in the middle of the short ends so it can move; see the build steps.');
+    add('ok', `Lap: wall latch ${fmt(J.a)} / bottom latch ${fmt(J.b)} mm, one ${fmt(D.k)} mm step`
+      + (Math.abs(J.a - J.b) < 1e-9 ? `, one blade height ${fmt(J.gWall)} mm` : `, blades ${fmt(J.gWall)} / ${fmt(J.gPanel)} mm`));
+  } else if (J.full < 2) add('error', 'Reveal r1 too large for the wall thickness', `The bottom reaches only t − r1 = ${fmt(J.full)} mm under the wall.`);
+  else {
+    add('ok', `Grooves: latches ${fmt(J.full)} mm, blade ${fmt(J.gWall)} mm, wall skin ${fmt(J.skin)} mm`);
+    if (J.skin < 2) add('warn', `Only ${fmt(J.skin)} mm of wall left outside the groove`, 'This thin skin carries the bottom. Use a larger r1, a smaller s, or the stepped lap.');
+  }
 
   const skinOut = p.hingeOffset - p.hingeDia / 2;
   const skinIn = t - (p.hingeOffset + p.hingeDia / 2);
@@ -531,14 +632,12 @@ export function checks(D) {
     if (p.barStrip > 0 && skinIn + p.barStrip >= 1) add('info', 'Hinge bore runs into the bar strip', 'Glue the bar strip to the hinge wall before drilling.');
     else add('error', `Hinge bore breaks through the inside of the wall`, `Wall ${fmt(t)} mm, bore reaches ${fmt(p.hingeOffset + p.hingeDia / 2)} mm.`);
   }
-  if (p.hingeDepth > h - 2 * k - 1.5) add('error', 'Hinge bore reaches the bottom groove', `Max. depth ≈ ${fmt(h - 2 * k - 1.5)} mm for this wall height.`);
+  if (p.hingeDepth > h - J.zone - 1.5) add('error', `Hinge bore reaches the bottom ${cut}`, `Max. depth ≈ ${fmt(h - J.zone - 1.5)} mm for this wall height.`);
   if (p.hingeInset < t + p.hingeDia) add('warn', 'Outer hinges sit in the dovetail corners', `Move them at least ${fmt(t + p.hingeDia)} mm from the ends.`);
 
   if (D.barWidth < p.checkerDia) add('warn', `Bar is ${fmt(D.barWidth)} mm — narrower than a checker`, 'Hit checkers will not fit on the bar. Increase the bar strip.');
 
-  // Worst case: bottom made in the dry season, then swells the full amount, split over both long edges.
-  const need = ((D.W - 2 * D.r) * p.movementPct) / 100 / 2;
-  if (p.smidge < need) add('warn', `Bottom may swell up to ${fmt(need)} mm per side, s is only ${fmt(p.smidge)} mm`, 'Increase s (and r if the outer skin gets thin) or use quartersawn stock.');
+  if (p.smidge < need) add('warn', `Bottom may swell up to ${fmt(need)} mm per side, s is only ${fmt(p.smidge)} mm`, 'Increase s (and r1 if the outer skin gets thin) or use quartersawn stock.');
   else add('ok', `Bottom movement up to ${fmt(need)} mm per side is covered by s = ${fmt(p.smidge)} mm`, `The reveal on the long sides will vary by about that much over the year.`);
 
   if (D.hasTray && p.trayW < p.checkerDia + 2) add('warn', 'Bear-off tray narrower than a checker', `Checkers need ≥ ${fmt(p.checkerDia + 2)} mm, flat or on edge.`);
@@ -585,12 +684,25 @@ export function summaryLines(D, B) {
   ];
 }
 
+export function jointSetup(D) {
+  const J = D.joint, k = fmt(D.k);
+  if (J.type === 'grooves') {
+    return [['Fence → blade (inside face)', `${k} mm (= kerf)`], ['Blade height', `${fmt(J.gWall)} mm (= t − r1 + s)`]];
+  }
+  const fence = ['Fence → blade', `0 — sacrificial fence touching the blade, each pass cuts k = ${k} mm`];
+  if (Math.abs(J.a - J.b) < 1e-9) return [fence, ['Blade height', `${fmt(J.gWall)} mm (= latch ${fmt(J.a)} + s), walls and bottom`]];
+  return [
+    fence,
+    ['Blade height — walls', `${fmt(J.gWall)} mm (= bottom latch ${fmt(J.b)} + s)`],
+    ['Blade height — bottom', `${fmt(J.gPanel)} mm (= wall latch ${fmt(J.a)} + s)`],
+  ];
+}
+
 export function setupLines(D) {
   return [
-    ['Fence → blade (inside face)', `${fmt(D.k)} mm (= kerf)`],
-    ['Blade height', `${fmt(D.g)} mm (= t − r + s)`],
-    ['Bottom panel thickness', `${fmt(D.tb)} mm (= r + 2k)`],
-    ['Bottom panel size', `${fmt(D.L - 2 * D.r)} × ${fmt(D.W - 2 * D.r)} mm`],
+    ...jointSetup(D),
+    ['Bottom panel thickness', `${fmt(D.tb)} mm (= r2 + ${D.joint.type === 'latches' ? 'k' : '2k'})`],
+    ['Bottom panel size', `${fmt(D.L - 2 * D.r1)} × ${fmt(D.W - 2 * D.r1)} mm`],
     ['Dovetail baseline', `${fmt(D.t)} mm, slope 1:${fmt(D.dt.ratio)} (${fmt(D.dt.angleDeg)}°)`],
     ['Hinge bores', `Ø${fmt(D.hinge.dia)} × ${fmt(D.hinge.depth)} deep, centre ${fmt(D.hinge.offset)} mm from outside, at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm`],
   ];
