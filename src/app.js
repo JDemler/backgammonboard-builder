@@ -1,0 +1,288 @@
+// UI glue: parameter form, tabs, exports, persistence. The 3D viewer is loaded lazily so the
+// cut list and drawings keep working even if three.js (CDN) or WebGL is unavailable.
+import {
+  GROUPS, PARAMS, defaults, sanitize, compute, bom, checks, fmt,
+  toMarkdown, toCSV, summaryLines, setupLines,
+} from './model.js';
+import { jointDetail, dovetailDrawing, sectionDrawing, topDrawing } from './drawings.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const STORE = 'bg-board:params:v1';
+
+let params = loadInitial();
+let current = null;
+let viewer = null;
+
+// ------------------------------------------------------------ persistence
+
+function loadInitial() {
+  const hash = location.hash.slice(1);
+  if (hash) return sanitize({ ...defaults(), ...Object.fromEntries(new URLSearchParams(hash)) });
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (saved) return sanitize({ ...defaults(), ...saved });
+  } catch { /* storage unavailable */ }
+  return defaults();
+}
+
+function persist() {
+  try { localStorage.setItem(STORE, JSON.stringify(params)); } catch { /* ignore */ }
+  const d = defaults(), diff = {};
+  for (const k of Object.keys(params)) if (params[k] !== d[k]) diff[k] = params[k];
+  const qs = new URLSearchParams(diff).toString();
+  history.replaceState(null, '', qs ? `#${qs}` : location.pathname + location.search);
+}
+
+// ------------------------------------------------------------ parameter form
+
+function buildForm() {
+  const host = $('#params');
+  host.innerHTML = '';
+  for (const grp of GROUPS) {
+    const det = document.createElement('details');
+    det.open = true;
+    det.innerHTML = `<summary>${esc(grp.title)}</summary>`;
+    const body = document.createElement('div');
+    body.className = 'grp';
+    for (const d of PARAMS.filter((q) => q.group === grp.id)) body.appendChild(paramRow(d));
+    det.appendChild(body);
+    host.appendChild(det);
+  }
+  syncForm();
+}
+
+function paramRow(d) {
+  const row = document.createElement('div');
+  row.className = 'prow';
+  const id = `p_${d.key}`;
+  const help = d.help ? `<small class="help">${esc(d.help)}</small>` : '';
+  if (d.type === 'select') {
+    row.innerHTML = `<label for="${id}">${esc(d.label)}</label>
+      <select id="${id}">${d.options.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>${help}`;
+    $('select', row).addEventListener('change', (e) => set(d.key, e.target.value));
+  } else if (d.type === 'color') {
+    row.classList.add('prow-color');
+    row.innerHTML = `<label for="${id}">${esc(d.label)}</label><input type="color" id="${id}">`;
+    $('input', row).addEventListener('input', (e) => set(d.key, e.target.value));
+  } else {
+    row.innerHTML = `<label for="${id}">${esc(d.label)}</label>
+      <div class="pctl">
+        <input type="range" min="${d.min}" max="${d.max}" step="${d.step}" aria-label="${esc(d.label)}">
+        <input type="number" id="${id}" min="${d.min}" max="${d.max}" step="${d.step}">
+        <span class="unit">${esc(d.unit)}</span>
+      </div>${help}`;
+    const [range, numIn] = $$('input', row);
+    range.addEventListener('input', () => { numIn.value = range.value; set(d.key, Number(range.value)); });
+    numIn.addEventListener('input', () => {
+      const v = Number(numIn.value);
+      if (numIn.value !== '' && Number.isFinite(v) && v >= d.min && v <= d.max) { range.value = v; set(d.key, v); }
+    });
+    numIn.addEventListener('change', () => { syncForm(); });
+  }
+  row.dataset.key = d.key;
+  return row;
+}
+
+function syncForm() {
+  for (const d of PARAMS) {
+    const row = $(`.prow[data-key="${d.key}"]`);
+    if (!row) continue;
+    for (const el of $$('input, select', row)) el.value = params[d.key];
+  }
+}
+
+function set(key, value) {
+  params = sanitize({ ...params, [key]: value });
+  scheduleUpdate();
+}
+
+let raf = 0;
+function scheduleUpdate() {
+  if (!raf) raf = requestAnimationFrame(() => { raf = 0; update(); });
+}
+
+// ------------------------------------------------------------ rendering
+
+function update() {
+  const D = compute(params), B = bom(D), C = checks(D);
+  current = { D, B, C };
+  viewer?.setModel(D);
+  renderHeader(D, B, C);
+  renderSummary(D, B, C);
+  renderBom(D, B);
+  renderDrawings(D);
+  renderNotes(D, B);
+  persist();
+}
+
+function renderHeader(D, B, C) {
+  const errs = C.filter((c) => c.level === 'error').length, warns = C.filter((c) => c.level === 'warn').length;
+  const status = errs ? `<span class="pill err">${errs} error${errs > 1 ? 's' : ''}</span>`
+    : warns ? `<span class="pill warn">${warns} warning${warns > 1 ? 's' : ''}</span>` : '<span class="pill ok">all checks ok</span>';
+  $('#keyDims').innerHTML = `<span><b>Open</b> ${fmt(2 * D.W)} × ${fmt(D.L)} × ${fmt(D.H)}</span>
+    <span><b>Closed</b> ${fmt(D.W)} × ${fmt(D.L)} × ${fmt(2 * D.H)} mm</span>
+    <span>≈ ${fmt(B.mass.box, 1)} kg</span>${status}`;
+}
+
+const kvTable = (rows) => `<table class="kv">${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>`;
+const ICON = { error: '✕', warn: '!', info: 'i', ok: '✓' };
+
+function renderSummary(D, B, C) {
+  const p = D.p;
+  $('#tab-summary').innerHTML = `
+    <section class="card"><h3>Checks</h3><ul class="checks">${C.map((c) => `<li class="${c.level}"><span class="ic">${ICON[c.level]}</span>
+      <div><b>${esc(c.title)}</b>${c.detail ? `<br><small>${esc(c.detail)}</small>` : ''}</div></li>`).join('')}</ul></section>
+    <section class="card"><h3>Key dimensions <small class="muted">mm</small></h3>${kvTable(summaryLines(D, B))}</section>
+    <section class="card"><h3>Saw &amp; drill setup</h3>${kvTable(setupLines(D))}</section>
+    <section class="card muted-card"><h3>How the depth is derived</h3>
+      <p>Stack: ${p.stackCount} × ${fmt(p.checkerT)} + ${fmt(p.stackClear)} clearance = ${fmt(D.stackH)} mm,
+      ${p.stackMode === 'closed' ? 'shared by both halves when closed' : 'in each half'} → felt to rim ${fmt(D.playDepth)} mm.
+      Wall height h = ${fmt(D.playDepth)} + felt ${fmt(p.feltT)} + 2k ${fmt(2 * D.k)} = ${fmt(D.h)} mm.
+      Half height H = r ${fmt(D.r)} + h = ${fmt(D.H)} mm.</p>
+      <p>"5 checkers on top of each other" is read as a stack that must fit inside the <i>closed</i> box.
+      If you meant each open half, switch <i>Depth &amp; felt → That stack must fit…</i>. Checkers per point (in a row) is a separate setting.</p>
+    </section>`;
+}
+
+function table(head, rows, cls = '') {
+  return `<div class="tbl-wrap"><table class="tbl ${cls}"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function renderBom(D, B) {
+  $('#tab-bom').innerHTML = `
+    <section class="card"><h3>Wood parts <small class="muted">both halves · L × W × T in mm</small></h3>
+      ${table(['#', 'Part', 'Qty', 'L', 'W', 'T', 'Notes'], B.parts.map((r, i) => [i + 1, `<b>${esc(r.part)}</b><br><small class="muted">${esc(r.material)}</small>`, r.qty, fmt(r.l), fmt(r.w), fmt(r.t), `<small>${esc(r.notes)}</small>`]), 'num')}
+    </section>
+    <section class="card"><h3>Felt &amp; points <small class="muted">${fmt(D.p.feltT)} mm</small></h3>
+      ${table(['Part', 'Qty', 'L / height', 'W / base', 'Notes'], B.felt.map((r) => [esc(r.part), r.qty, fmt(r.l), fmt(r.w), `<small>${esc(r.notes)}</small>`]), 'num')}
+    </section>
+    <section class="card"><h3>Hardware &amp; accessories</h3>
+      ${table(['Item', 'Qty', 'Notes'], B.hardware.map((r) => [esc(r.item), r.qty, `<small>${esc(r.notes)}</small>`]))}
+    </section>
+    <section class="card"><h3>Stock to buy <small class="muted">+${fmt(D.p.waste, 0)} % waste</small></h3>
+      ${table(['Item', 'Section', 'Net', 'To buy'], B.stock.map((r) => [`<b>${esc(r.item)}</b>${r.notes ? `<br><small class="muted">${esc(r.notes)}</small>` : ''}`, esc(r.size), esc(r.amount), esc(r.total)]))}
+    </section>
+    <section class="card"><h3>Weight</h3>${kvTable([
+      ['Hardwood', `${fmt(B.mass.wood, 2)} kg`], ['Bottom panels', `${fmt(B.mass.panel, 2)} kg`], ['Felt', `${fmt(B.mass.felt, 2)} kg`],
+      ['Checkers (30)', `${fmt(B.mass.checkers, 2)} kg`], ['Total', `${fmt(B.mass.total, 2)} kg`]])}</section>`;
+}
+
+function renderDrawings(D) {
+  $('#tab-drawings').innerHTML = jointDetail(D) + dovetailDrawing(D) + sectionDrawing(D) + topDrawing(D);
+}
+
+function renderNotes(D) {
+  const { p, t, k, r, s, g, h, tb, dt } = D;
+  const run = 2 * D.L + 2 * D.W + 3 * 4 + 2 * 25;
+  const chain = [p.dtHalfBot, ...dt.tails.flatMap(([a, b], i) => (i ? [p.dtPin, b - a] : [b - a])), p.dtHalfTop].map((x) => fmt(x)).join(' | ');
+  const tailsOn = p.tailsOn === 'long' ? 'Tails on the long walls (hinge + front), pins on the end walls' : 'Tails on the end walls, pins on the long walls (hinge + front)';
+  const steps = [
+    ['Mill the stock', `Walls ${fmt(t)} × ${fmt(h)} mm. For each half rip one board ≥ ${fmt(run, 0)} mm long and cut the walls in sequence (front → end → hinge → end) so the grain runs around the corners. Bottom panels ${fmt(tb)} mm ${p.panelMat === 'ply' ? 'plywood' : 'solid wood, grain along the long side'}, ${fmt(D.L - 2 * r)} × ${fmt(D.W - 2 * r)} mm.`],
+    ['One saw setup for all grooves', `Fence ${fmt(k)} mm from the blade (= kerf), blade height ${fmt(g)} mm (= t − r + s). Test on scrap: two grooved offcuts must interlock snugly.`],
+    ['Groove the walls', `Inside face down, bottom edge against the fence. Gives a ${fmt(k)} mm groove ${fmt(k)} mm above the bottom edge and a ${fmt(k)} mm lip below it.`],
+    ['Groove the bottom panels', `On edge, top (felt) face against the fence, all four edges. Gives a ${fmt(k)} mm tongue at the top and a ${fmt(k)} mm groove below it.`],
+    ['Cut the dovetails', `${tailsOn}. Baseline ${fmt(t)} mm, slope 1:${fmt(dt.ratio)}. Layout from the bottom edge, outside face: ${chain} mm. The bottom half-pin hides the groove.`],
+    ['Groove ends in the pin boards', `The through-groove exits in the bottom half-pin and shows on the outside of the tail board as a ${fmt(k)} × ${fmt(t - r + s)} mm slot (4 per half). Glue in a small long-grain plug (${fmt(k)} × ${fmt(t - r + s)} × ${fmt(r)} mm) after glue-up, or stop those grooves ${fmt(r)} mm short with a router.`],
+    p.barStrip > 0 ? ['Bar strip', `Glue the ${fmt(p.barStrip)} × ${fmt(D.innerDepth)} × ${fmt(D.innerZ)} mm strip to the hinge wall only — not to the bottom panel, which must stay free.`] : null,
+    D.hasTray ? ['Bear-off divider', `Fit the ${fmt(p.dividerT)} mm divider between the end walls (glue to the end walls only).`] : null,
+    ['Dry fit, then glue up', 'The bottom floats: put a dab of glue only in the middle of its two end-grain edges (the short ends), so it stays centred and can move.'],
+    ['Flatten the rims & drill the hinges', `Plane/sand both rims flat so the closed box shows no gap. Bore Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)} mm into both hinge-wall rims, centre ${fmt(p.hingeOffset)} mm from the outside face, at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm from the far end. Mark both halves from one story stick. Verify edge distance and depth against your hinge's datasheet first.`],
+    ['Finish', 'Ease the edges, sand, oil or wax. Keep finish off the felt area of the bottom.'],
+    ['Felt & points', `Glue in the ${fmt(D.fieldX)} × ${fmt(D.innerZ)} mm felt (spray or contact adhesive). Points: 12 + 12 triangles, base ${fmt(D.pw)} mm, height ${fmt(D.pl)} mm, in felt, leather or veneer — inlaid or glued on top. A hardboard template makes them identical.`],
+    ['Install the hinges', 'As per the datasheet (glue or expanding screws), then check that the open board lies flat at 180°.'],
+  ].filter(Boolean);
+  $('#tab-notes').innerHTML = `<ol class="steps">${steps.map(([t1, d]) => `<li><b>${esc(t1)}</b><p>${esc(d)}</p></li>`).join('')}</ol>`;
+}
+
+// ------------------------------------------------------------ tabs, toolbar, exports
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { el.hidden = true; }, 1800);
+}
+
+async function copy(text, msg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  toast(msg);
+}
+
+function download(name, text, type) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function wireUi() {
+  $$('#tabs button').forEach((b) => b.addEventListener('click', () => {
+    $$('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+    $$('.sidebar .tab').forEach((x) => x.classList.toggle('active', x.id === `tab-${b.dataset.tab}`));
+  }));
+
+  $('#btnMd').addEventListener('click', () => copy(toMarkdown(current.D, current.B, current.C), 'Cut list copied as Markdown'));
+  $('#btnCsv').addEventListener('click', () => download('backgammon-bom.csv', toCSV(current.D, current.B), 'text/csv'));
+  $('#btnJson').addEventListener('click', () => download('backgammon-params.json', JSON.stringify(params, null, 2), 'application/json'));
+  $('#fileJson').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      params = sanitize({ ...defaults(), ...JSON.parse(await f.text()) });
+      syncForm(); update(); toast('Parameters loaded');
+    } catch (err) { toast(`Could not read JSON: ${err.message}`); }
+    e.target.value = '';
+  });
+  $('#btnLink').addEventListener('click', () => copy(location.href, 'Link with all parameters copied'));
+  $('#btnReset').addEventListener('click', () => {
+    if (!confirm('Reset all parameters to the defaults?')) return;
+    params = defaults(); syncForm(); update();
+  });
+
+  const openIn = $('#open');
+  openIn.addEventListener('input', () => { viewer?.setView({ open: Number(openIn.value) }); $('#openOut').textContent = `${openIn.value}°`; });
+  $('#btnAnim').addEventListener('click', () => viewer?.toggleLid());
+  $('#explode').addEventListener('input', (e) => viewer?.setView({ explode: Number(e.target.value) }));
+  $('#section').addEventListener('change', (e) => {
+    viewer?.setView({ section: e.target.checked });
+    if (e.target.checked) viewer?.preset('section');
+  });
+  $('#sectionPos').addEventListener('input', (e) => viewer?.setView({ sectionPos: Number(e.target.value) }));
+  $('#checkers').addEventListener('change', (e) => viewer?.setView({ checkers: e.target.checked }));
+  $$('[data-preset]').forEach((b) => b.addEventListener('click', () => viewer?.preset(b.dataset.preset)));
+}
+
+function viewFromControls() {
+  return {
+    open: Number($('#open').value), explode: Number($('#explode').value), section: $('#section').checked,
+    sectionPos: Number($('#sectionPos').value), checkers: $('#checkers').checked,
+  };
+}
+
+// ------------------------------------------------------------ boot
+
+buildForm();
+wireUi();
+update();
+
+import('./viewer.js')
+  .then(({ Viewer }) => {
+    viewer = new Viewer($('#viewport'), {
+      onViewChange: (v) => { $('#open').value = Math.round(v.open); $('#openOut').textContent = `${Math.round(v.open)}°`; },
+    });
+    Object.assign(viewer.view, viewFromControls());
+    viewer.setModel(current.D);
+  })
+  .catch((err) => {
+    const el = $('#glError');
+    el.hidden = false;
+    el.textContent = `3D view unavailable (${err.message}). three.js is loaded from cdn.jsdelivr.net and needs WebGL. Cut list and drawings still work.`;
+    console.error(err);
+  });

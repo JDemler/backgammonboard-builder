@@ -1,0 +1,605 @@
+// three.js viewer for the backgammon board model (see model.js for the coordinate conventions).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { pinPolys, tailPolys } from './model.js';
+
+const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const AX_UVW = [0, 1, 2]; // polygon in (u, v), extruded along w
+const AX_WVU = [2, 1, 0]; // polygon in (w, v), extruded along u
+const BIG = 1e6;
+
+// ------------------------------------------------------------ 2D polygon helpers
+
+function signedArea(P) {
+  let a = 0;
+  for (let i = 0; i < P.length; i++) {
+    const [x1, y1] = P[i], [x2, y2] = P[(i + 1) % P.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return a / 2;
+}
+
+function clipHalf(P, axis, val, keepGreater) {
+  const out = [];
+  for (let i = 0; i < P.length; i++) {
+    const A = P[i], B = P[(i + 1) % P.length];
+    const ina = keepGreater ? A[axis] >= val : A[axis] <= val;
+    const inb = keepGreater ? B[axis] >= val : B[axis] <= val;
+    if (ina) out.push(A);
+    if (ina !== inb) {
+      const f = (val - A[axis]) / (B[axis] - A[axis]);
+      out.push([A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f]);
+    }
+  }
+  return out;
+}
+
+function clipBox(P, x0, x1, y0, y1) {
+  let q = P;
+  q = clipHalf(q, 0, x0, true); q = clipHalf(q, 0, x1, false);
+  q = clipHalf(q, 1, y0, true); q = clipHalf(q, 1, y1, false);
+  return q;
+}
+
+function cleanPoly(P) {
+  const out = [];
+  for (const p of P) {
+    const l = out[out.length - 1];
+    if (!l || Math.hypot(p[0] - l[0], p[1] - l[1]) > 1e-6) out.push(p);
+  }
+  while (out.length > 1 && Math.hypot(out[0][0] - out.at(-1)[0], out[0][1] - out.at(-1)[1]) <= 1e-6) out.pop();
+  return out;
+}
+
+const isOddPermutation = (a) => {
+  let inv = 0;
+  for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) if (a[i] > a[j]) inv++;
+  return inv % 2 === 1;
+};
+
+// ------------------------------------------------------------ prism geometry builder
+
+/** Collects extruded polygons (prisms) as flat-shaded triangles in a local frame. */
+class PrismBuilder {
+  constructor() { this.v = []; }
+
+  prism(poly, c0, c1, axes) {
+    if (!poly || c1 - c0 < 1e-6) return this;
+    let P = cleanPoly(poly);
+    if (P.length < 3) return this;
+    const A = signedArea(P);
+    if (Math.abs(A) < 1e-6) return this;
+    if (A < 0) P = P.slice().reverse();
+    const odd = isOddPermutation(axes);
+    const at = (a, b, c) => { const o = [0, 0, 0]; o[axes[0]] = a; o[axes[1]] = b; o[axes[2]] = c; return o; };
+    const tri = (p, q, r) => (odd ? this.v.push(p, r, q) : this.v.push(p, q, r));
+    const faces = THREE.ShapeUtils.triangulateShape(P.map(([a, b]) => new THREE.Vector2(a, b)), []);
+    for (let [i, j, l] of faces) {
+      if (signedArea([P[i], P[j], P[l]]) < 0) [j, l] = [l, j];
+      const a = P[i], b = P[j], c = P[l];
+      tri(at(a[0], a[1], c1), at(b[0], b[1], c1), at(c[0], c[1], c1));
+      tri(at(a[0], a[1], c0), at(c[0], c[1], c0), at(b[0], b[1], c0));
+    }
+    for (let i = 0; i < P.length; i++) {
+      const a = P[i], b = P[(i + 1) % P.length];
+      tri(at(a[0], a[1], c0), at(b[0], b[1], c0), at(b[0], b[1], c1));
+      tri(at(a[0], a[1], c0), at(b[0], b[1], c1), at(a[0], a[1], c1));
+    }
+    return this;
+  }
+
+  box(x0, x1, y0, y1, z0, z1) {
+    return this.prism([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], z0, z1, AX_UVW);
+  }
+
+  /** A convex planar polygon (3D points), wound so that its normal points along `n`. */
+  face(pts, n) {
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[0], b = pts[i], c = pts[i + 1];
+      const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const N = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      if (N[0] * n[0] + N[1] * n[1] + N[2] * n[2] >= 0) this.v.push(a, b, c); else this.v.push(a, c, b);
+    }
+    return this;
+  }
+
+  /**
+   * Build a BufferGeometry. UVs are box-projected in the local frame with the wood grain running
+   * along local axis `grain`; end-grain faces get a darker vertex colour.
+   */
+  geometry({ matrix = null, grain = 0, uvOff = [0, 0], endTint = 0.6 } = {}) {
+    const T = this.v, n = T.length;
+    const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
+    const uv = new Float32Array(n * 2), col = new Float32Array(n * 3);
+    const nm = new THREE.Matrix3();
+    if (matrix) nm.getNormalMatrix(matrix);
+    const p = new THREE.Vector3(), nv = new THREE.Vector3();
+    for (let i = 0; i < n; i += 3) {
+      const A = T[i], B = T[i + 1], C = T[i + 2];
+      const e1 = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], e2 = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+      const N = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const ab = N.map(Math.abs);
+      const d = ab[0] >= ab[1] && ab[0] >= ab[2] ? 0 : ab[1] >= ab[2] ? 1 : 2;
+      let ia, ib, c, su, sv;
+      if (d === grain) { [ia, ib] = [0, 1, 2].filter((q) => q !== d); c = endTint; su = 1 / 60; sv = 1 / 60; }
+      else { ia = grain; ib = 3 - d - grain; c = 1; su = 1 / 250; sv = 1 / 60; }
+      nv.set(N[0], N[1], N[2]).normalize();
+      if (matrix) nv.applyMatrix3(nm).normalize();
+      for (let j = 0; j < 3; j++) {
+        const P = T[i + j], o = i + j;
+        p.set(P[0], P[1], P[2]);
+        if (matrix) p.applyMatrix4(matrix);
+        pos[o * 3] = p.x; pos[o * 3 + 1] = p.y; pos[o * 3 + 2] = p.z;
+        nor[o * 3] = nv.x; nor[o * 3 + 1] = nv.y; nor[o * 3 + 2] = nv.z;
+        uv[o * 2] = P[ia] * su + uvOff[0]; uv[o * 2 + 1] = P[ib] * sv + uvOff[1];
+        col[o * 3] = c; col[o * 3 + 1] = c * 0.96; col[o * 3 + 2] = c * 0.92;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.computeBoundingSphere();
+    return geo;
+  }
+}
+
+/** One wall in its own (u, v, w) frame: body + dovetails, with the bottom groove cut out. */
+function buildWall(D, wall) {
+  const { t, h, k } = D;
+  const gw = Math.max(0.05, D.r - D.s); // wood left outside the groove
+  const len = wall.len;
+  const B = new PrismBuilder();
+  // Split every piece into three height bands; the middle band (the groove) keeps only w ∈ [0, gw].
+  const bandsUV = (poly, w0, w1) => { // poly in (u, v), extruded along w
+    B.prism(clipBox(poly, -BIG, BIG, -BIG, k), w0, w1, AX_UVW);
+    B.prism(clipBox(poly, -BIG, BIG, k, 2 * k), w0, Math.min(w1, gw), AX_UVW);
+    B.prism(clipBox(poly, -BIG, BIG, 2 * k, BIG), w0, w1, AX_UVW);
+  };
+  const bandsWV = (poly, u0, u1) => { // poly in (w, v), extruded along u
+    B.prism(clipBox(poly, -BIG, BIG, -BIG, k), u0, u1, AX_WVU);
+    B.prism(clipBox(poly, -BIG, gw, k, 2 * k), u0, u1, AX_WVU);
+    B.prism(clipBox(poly, -BIG, BIG, 2 * k, BIG), u0, u1, AX_WVU);
+  };
+
+  // Single closed solids wherever possible (no internal faces → clean section caps).
+  const minV = (poly) => Math.min(...poly.map((q) => q[1]));
+  B.prism([[0, 0], [t, 0], [t, k], [gw, k], [gw, 2 * k], [t, 2 * k], [t, h], [0, h]], t, len - t, AX_WVU);
+  for (const end of [0, 1]) {
+    if (wall.joint === 'tail') {
+      const uEnd = end ? len : 0, uBase = end ? len - t : t;
+      const polys = D.dt.valid ? tailPolys(D, uEnd, uBase) : [[[uEnd, 0], [uBase, 0], [uBase, h], [uEnd, h]]];
+      for (const poly of polys) {
+        if (minV(poly) >= 2 * k - 1e-9) B.prism(poly, 0, t, AX_UVW);
+        else bandsUV(poly, 0, t);
+      }
+    } else {
+      const u0 = end ? len - t : 0;
+      pinPolys(D).forEach((poly, i) => {
+        const top = Math.min(poly[2][1], poly[3][1]);
+        if (i === 0 && top > 2 * k + 1e-6) { // bottom half-pin with the groove notch
+          B.prism([[0, 0], [t, 0], [t, k], [gw, k], [gw, 2 * k], [t, 2 * k], poly[2], poly[3]], u0, u0 + t, AX_WVU);
+        } else if (minV(poly) >= 2 * k - 1e-9) B.prism(poly, u0, u0 + t, AX_WVU);
+        else bandsWV(poly, u0, u0 + t);
+      });
+    }
+  }
+  return B;
+}
+
+/** Bottom panel as one closed solid: full slab with a groove (k high, g deep) around all four edges. */
+function buildPanel(D) {
+  const { r, k, g, tb, W, L } = D;
+  const B = new PrismBuilder();
+  const o = [r, W - r, r, L - r], n = [r + g, W - r - g, r + g, L - r - g]; // [x0, x1, z0, z1]
+  const ya = tb - 2 * k, yb = tb - k;
+  const rect = (q, y) => [[q[0], y, q[2]], [q[1], y, q[2]], [q[1], y, q[3]], [q[0], y, q[3]]];
+  const sides = (q, y0, y1) => {
+    const [x0, x1, z0, z1] = q;
+    B.face([[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]], [-1, 0, 0]);
+    B.face([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1, 0, 0]);
+    B.face([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0, 0, -1]);
+    B.face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
+  };
+  const ring = (y, ny) => {
+    const A = rect(o, y), C = rect(n, y);
+    for (let i = 0; i < 4; i++) B.face([A[i], A[(i + 1) % 4], C[(i + 1) % 4], C[i]], [0, ny, 0]);
+  };
+  B.face(rect(o, 0), [0, -1, 0]);
+  B.face(rect(o, tb), [0, 1, 0]);
+  sides(o, 0, ya);
+  sides(o, yb, tb);
+  sides(n, ya, yb);
+  ring(ya, 1);   // groove floor
+  ring(yb, -1);  // groove ceiling
+  return B;
+}
+
+// ------------------------------------------------------------ procedural textures
+
+function mulberry32(a) {
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Tileable value noise with integer periods px, py. */
+function makeNoise(seed, px, py) {
+  const rnd = mulberry32(seed);
+  const g = Array.from({ length: px * py }, rnd);
+  const at = (i, j) => g[(((j % py) + py) % py) * px + (((i % px) + px) % px)];
+  const sm = (x) => x * x * (3 - 2 * x);
+  return (x, y) => {
+    const i = Math.floor(x), j = Math.floor(y), fx = sm(x - i), fy = sm(y - j);
+    const a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+  };
+}
+
+function woodTexture() {
+  const w = 1024, h = 256;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(w, h);
+  const n1 = makeNoise(3, 4, 4), n2 = makeNoise(11, 64, 8), n3 = makeNoise(5, 256, 64);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const nx = x / w, ny = y / h;
+      const warp = n1(nx * 4, ny * 4) * 1.2 + n2(nx * 64, ny * 8) * 0.15;
+      const ring = Math.sin((ny * 22 + warp) * Math.PI * 2);
+      const fine = Math.sin((ny * 90 + warp * 3) * Math.PI * 2);
+      const v = 0.84 + 0.055 * ring + 0.02 * fine + 0.05 * (n3(nx * 256, ny * 64) - 0.5);
+      const o = (y * w + x) * 4;
+      img.data[o] = 255 * Math.min(1, v * 1.02);
+      img.data[o + 1] = 255 * Math.min(1, v);
+      img.data[o + 2] = 255 * Math.min(1, v * 0.97);
+      img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function feltTexture() {
+  const s = 256;
+  const cv = document.createElement('canvas'); cv.width = cv.height = s;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(s, s);
+  const rnd = mulberry32(9), n = makeNoise(21, 32, 32);
+  for (let i = 0; i < s * s; i++) {
+    const x = i % s, y = Math.floor(i / s);
+    const v = 0.9 + 0.06 * (n(x / 8, y / 8) - 0.5) + 0.08 * (rnd() - 0.5);
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = 255 * v;
+    img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(6, 6);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ------------------------------------------------------------ viewer
+
+export class Viewer {
+  constructor(el, { onViewChange } = {}) {
+    this.el = el;
+    this.onViewChange = onViewChange;
+    this.view = { open: 180, explode: 0, section: false, sectionPos: 0.5, checkers: true };
+    this.explodables = [];
+    this.gameGroups = [];
+
+    const renderer = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.localClippingEnabled = true;
+    el.appendChild(renderer.domElement);
+
+    const scene = (this.scene = new THREE.Scene());
+    scene.background = new THREE.Color(0xe9e5de);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.55;
+
+    this.camera = new THREE.PerspectiveCamera(35, 1, 10, 20000);
+    this.camera.position.set(200, 900, 900);
+    this.controls = new OrbitControls(this.camera, renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.maxPolarAngle = Math.PI * 0.5;
+    this.controls.addEventListener('start', () => { this.camAnim = null; });
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a66, 0.7));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    sun.position.set(-500, 1200, 700);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -700, right: 700, top: 700, bottom: -700, near: 100, far: 3500 });
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.4;
+    scene.add(sun);
+
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), new THREE.MeshStandardMaterial({ color: 0xe2dcd2, roughness: 1 }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.05;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    this.clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), BIG);
+    const clip = [this.clipPlane];
+    const wood = woodTexture();
+    this.mats = {
+      wood: new THREE.MeshStandardMaterial({ map: wood, vertexColors: true, roughness: 0.5, clippingPlanes: clip }),
+      panel: new THREE.MeshStandardMaterial({ map: wood, vertexColors: true, roughness: 0.65, clippingPlanes: clip }),
+      felt: new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 1, clippingPlanes: clip }),
+      points: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide, clippingPlanes: clip }),
+      brass: new THREE.MeshStandardMaterial({ color: 0xc9a14a, metalness: 0.9, roughness: 0.3, clippingPlanes: clip }),
+      white: new THREE.MeshStandardMaterial({ color: 0xf1e9d6, roughness: 0.35, clippingPlanes: clip }),
+      black: new THREE.MeshStandardMaterial({ color: 0x2b201b, roughness: 0.35, clippingPlanes: clip }),
+    };
+    // Section caps: every solid also renders its back faces in a flat, darker colour. Looking into a
+    // clipped solid you see those back faces, which reads as a filled cut surface. The negative
+    // polygon offset lets a cap win against a touching part's face lying in the same plane.
+    this.caps = {};
+    for (const key of ['wood', 'strip', 'panel', 'felt', 'brass', 'white', 'black']) {
+      this.caps[key] = new THREE.MeshBasicMaterial({
+        side: THREE.BackSide, clippingPlanes: clip, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+      });
+    }
+
+    new ResizeObserver(() => this.resize()).observe(el);
+    this.resize();
+    this._last = performance.now();
+    renderer.setAnimationLoop((now) => this._tick(now));
+  }
+
+  resize() {
+    const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setModel(D) {
+    this.D = D;
+    const { p } = D;
+    this.mats.wood.color.set(p.woodColor);
+    this.mats.panel.color.set(p.panelMat === 'ply' ? '#d9c29a' : p.woodColor);
+    this.mats.felt.color.set(p.feltColor);
+    for (const [key, cap] of Object.entries(this.caps)) {
+      cap.color.copy(this.mats[key === 'strip' ? 'wood' : key].color).multiplyScalar(key === 'strip' ? 0.36 : 0.5);
+    }
+
+    if (this.board) {
+      this.scene.remove(this.board);
+      this.board.traverse((o) => o.geometry?.dispose());
+    }
+    this.explodables = [];
+    this.gameGroups = [];
+    this.storedGroup = null;
+    this.checkerGeo = this._checkerGeometry(p.checkerDia, p.checkerT);
+
+    const board = new THREE.Group();
+    board.position.z = -D.L / 2;
+    const pivot = new THREE.Group();          // the hinge axis: outer top edge of both hinge walls
+    pivot.position.set(0, D.H, 0);
+    const mirror = new THREE.Group();          // tray B = mirror image of tray A
+    mirror.scale.x = -1;
+    mirror.position.y = -D.H;
+    mirror.add(this._tray(D, 'B'));
+    pivot.add(mirror);
+    board.add(this._tray(D, 'A'), pivot);
+    this.board = board;
+    this.pivot = pivot;
+    this.scene.add(board);
+    this.applyView();
+    if (!this._framed) { this.preset('open', false); this._framed = true; }
+  }
+
+  /** A mesh plus its back-face section cap. */
+  _solid(geo, key, capKey = key) {
+    const m = new THREE.Mesh(geo, this.mats[key]);
+    const cap = new THREE.Mesh(geo, this.caps[capKey]);
+    cap.userData.cap = true;
+    m.add(cap);
+    return m;
+  }
+
+  _tray(D, which) {
+    const { p, t, tb, L, H } = D;
+    const g = new THREE.Group();
+    const add = (obj, dir) => {
+      obj.traverse((o) => { if (o.isMesh && !o.userData.cap) { o.castShadow = true; o.receiveShadow = true; } });
+      obj.userData.base = obj.position.clone();
+      obj.userData.dir = V3(dir);
+      g.add(obj);
+      this.explodables.push(obj);
+      return obj;
+    };
+    const seed = which === 'A' ? 0 : 0.41;
+
+    D.walls.forEach((w, i) => {
+      const m = new THREE.Matrix4().makeBasis(V3(w.u), new THREE.Vector3(0, 1, 0), V3(w.w)).setPosition(...w.origin);
+      const geo = buildWall(D, w).geometry({ matrix: m, grain: 0, uvOff: [seed + i * 0.23, i * 0.31] });
+      add(this._solid(geo, 'wood'), w.explode);
+    });
+
+    add(this._solid(buildPanel(D).geometry({ grain: 2, uvOff: [seed, 0.5] }), 'panel'), [0, -1, 0]);
+
+    if (p.barStrip > 0) {
+      const geo = new PrismBuilder().box(t, t + p.barStrip, tb, H, t, L - t).geometry({ grain: 2, uvOff: [seed + 0.1, 0.2] });
+      add(this._solid(geo, 'wood', 'strip'), [0.6, 0.9, 0]);
+    }
+    if (D.hasTray) {
+      const geo = new PrismBuilder().box(D.x.div0, D.x.div1, tb, H, t, L - t).geometry({ grain: 2, uvOff: [seed + 0.6, 0.7] });
+      add(this._solid(geo, 'wood', 'strip'), [0, 0.9, 0]);
+    }
+
+    const felt = (x0, x1) => {
+      const m = this._solid(new THREE.BoxGeometry(x1 - x0, p.feltT, L - 2 * t), 'felt');
+      m.position.set((x0 + x1) / 2, tb + p.feltT / 2, L / 2);
+      add(m, [0, 1.6, 0]);
+    };
+    felt(D.x.field0, D.x.field1);
+    if (D.hasTray) felt(D.x.div1, D.x.tray1);
+
+    const pts = new THREE.Mesh(this._pointsGeometry(D, which), this.mats.points);
+    pts.castShadow = false;
+    add(pts, [0, 1.75, 0]);
+
+    for (const z of D.hinge.z) {
+      const cyl = this._solid(new THREE.CylinderGeometry(p.hingeDia / 2, p.hingeDia / 2, p.hingeDepth, 32), 'brass');
+      cyl.position.set(p.hingeOffset, H - p.hingeDepth / 2 + 0.03, z);
+      add(cyl, [0, 2.4, 0]);
+    }
+
+    const game = new THREE.Group();
+    for (const c of D.checkers.filter((c) => c.tray === which)) {
+      const m = this._solid(this.checkerGeo, c.color);
+      m.position.set(c.x, D.y.felt + 0.1 + c.layer * (p.checkerT + 0.05), c.z);
+      game.add(m);
+    }
+    this.gameGroups.push(add(game, [0, 2.2, 0]));
+
+    if (which === 'A') {
+      const stored = new THREE.Group();
+      for (const s of D.stacks) {
+        s.colors.forEach((col, i) => {
+          const m = this._solid(this.checkerGeo, col);
+          m.position.set(s.x, D.y.felt + 0.1 + i * (p.checkerT + 0.05), s.z);
+          stored.add(m);
+        });
+      }
+      this.storedGroup = add(stored, [0, 2.2, 0]);
+    }
+    return g;
+  }
+
+  _pointsGeometry(D, which) {
+    const pos = [], col = [];
+    const cA = new THREE.Color(D.p.pointColorA), cB = new THREE.Color(D.p.pointColorB);
+    const y = D.y.felt + 0.15, hw = D.pw / 2 - 0.4;
+    for (const pt of D.points.filter((q) => q.tray === which)) {
+      const A = [pt.xc - hw, y, pt.zBase], B = [pt.xc + hw, y, pt.zBase], C = [pt.xc, y, pt.zTip];
+      const up = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+      for (const v of up >= 0 ? [A, B, C] : [A, C, B]) pos.push(...v);
+      const c = pt.color === 'A' ? cA : cB;
+      for (let i = 0; i < 3; i++) col.push(c.r, c.g, c.b);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  _checkerGeometry(dia, T) {
+    const R = dia / 2, b = Math.min(1.2, T * 0.15);
+    const prof = [
+      [0, 0], [R - b, 0], [R - b * 0.3, b * 0.3], [R, b], [R, T - b], [R - b * 0.3, T - b * 0.3], [R - b, T],
+      [R * 0.78, T], [R * 0.76, T - 0.6], [R * 0.7, T - 0.6], [R * 0.68, T], [0, T],
+    ];
+    return new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 56);
+  }
+
+  setView(patch) {
+    Object.assign(this.view, patch);
+    if ('open' in patch) this.anim = null;
+    this.applyView();
+  }
+
+  /** Animate the lid to fully open or fully closed (whichever is further away). */
+  toggleLid() {
+    this.anim = this.view.open > 90 ? 0 : 180;
+  }
+
+  applyView() {
+    const D = this.D, v = this.view;
+    if (!D) return;
+    this.pivot.rotation.z = -THREE.MathUtils.degToRad(180 - v.open);
+    this.board.position.y = v.explode * 55;
+    for (const o of this.explodables) o.position.copy(o.userData.base).addScaledVector(o.userData.dir, v.explode * 50);
+    const fullyOpen = v.open >= 179.5, closed = v.open <= 0.5;
+    for (const gg of this.gameGroups) gg.visible = v.checkers && fullyOpen;
+    if (this.storedGroup) this.storedGroup.visible = v.checkers && closed;
+    this.clipPlane.constant = v.section ? -D.L / 2 + v.sectionPos * D.L : BIG;
+  }
+
+  preset(name, animate = true) {
+    const D = this.D;
+    if (!D) return;
+    const { W, L, H } = D;
+    const S = Math.max(2 * W, L);
+    const vfov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * this.camera.aspect);
+    const fit = (radius) => radius / Math.sin(Math.min(vfov, hfov) / 2);
+    const from = (tgt, dir, dist) => tgt.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(dist));
+    let pos, tgt;
+    switch (name) {
+      case 'top': {
+        tgt = new THREE.Vector3(0, 0, 0);
+        const d = 1.06 * Math.max((L / 2) / Math.tan(vfov / 2), W / Math.tan(hfov / 2)) + H;
+        pos = new THREE.Vector3(0, d, 0.01);
+        break;
+      }
+      case 'closed':
+        tgt = new THREE.Vector3(W / 2, H, 0);
+        pos = from(tgt, [0.65, 0.5, 0.75], fit(0.5 * Math.hypot(W, L, 2 * H)) * 0.95);
+        break;
+      case 'corner': tgt = new THREE.Vector3(W - 18, H * 0.5, L / 2 - 18); pos = new THREE.Vector3(W + 95, H + 75, L / 2 + 135); break;
+      case 'section': {
+        const zc = -L / 2 + this.view.sectionPos * L;
+        if (this.view.open < 90) { // closed: hinge side of the closed box
+          tgt = new THREE.Vector3(W * 0.1, H, zc);
+          pos = new THREE.Vector3(W * 0.1 + 10, H + 55, zc + 190);
+        } else { // open: both hinge walls, bar strips and the bottom joints
+          tgt = new THREE.Vector3(0, H * 0.45, zc);
+          pos = new THREE.Vector3(25, H * 0.45 + 45, zc + 125);
+        }
+        break;
+      }
+      default:
+        tgt = new THREE.Vector3(0, H * 0.3, L * 0.04);
+        pos = from(tgt, [0.18, 0.85, 0.75], fit(0.5 * Math.hypot(2 * W, L)) * 0.92);
+    }
+    if (!animate) {
+      this.camera.position.copy(pos);
+      this.controls.target.copy(tgt);
+      this.controls.update();
+      return;
+    }
+    this.camAnim = { start: performance.now(), p0: this.camera.position.clone(), t0: this.controls.target.clone(), p1: pos, t1: tgt };
+  }
+
+  _tick(now) {
+    const dt = Math.min(0.25, (now - this._last) / 1000);
+    this._last = now;
+    if (this.anim != null) {
+      const step = 140 * dt, d = this.anim - this.view.open;
+      if (Math.abs(d) <= step) { this.view.open = this.anim; this.anim = null; }
+      else this.view.open += Math.sign(d) * step;
+      this.applyView();
+      this.onViewChange?.(this.view);
+    }
+    if (this.camAnim) {
+      const a = this.camAnim;
+      const f = Math.min(1, (now - a.start) / 650);
+      const e = f < 0.5 ? 2 * f * f : 1 - (-2 * f + 2) ** 2 / 2;
+      this.camera.position.lerpVectors(a.p0, a.p1, e);
+      this.controls.target.lerpVectors(a.t0, a.t1, e);
+      if (f >= 1) this.camAnim = null;
+    }
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  }
+}

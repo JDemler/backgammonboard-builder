@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backgammon Board Designer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Backgammon board <span class="muted">· parametric</span></div>
+    <div id="keyDims" class="key-dims"></div>
+    <div class="actions">
+      <button id="btnMd" title="Copy the full cut list as Markdown">Copy cut list</button>
+      <button id="btnCsv" title="Download the cut list as CSV">CSV</button>
+      <button id="btnJson" title="Save parameters as JSON">Save</button>
+      <label class="btn" title="Load parameters from JSON">Load<input type="file" id="fileJson" accept=".json,application/json" hidden></label>
+      <button id="btnLink" title="Copy a link that contains all parameters">Link</button>
+      <button id="btnReset" class="ghost">Reset</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel params" id="params" aria-label="Parameters"></aside>
+
+    <section class="stage">
+      <div id="viewport"></div>
+      <div class="view-tools">
+        <div class="tool">
+          <label for="open">Lid <output id="openOut">180°</output></label>
+          <input type="range" id="open" min="0" max="180" step="1" value="180">
+          <button id="btnAnim" title="Animate open / close">Open ⇄ close</button>
+        </div>
+        <div class="tool">
+          <label for="explode">Explode</label>
+          <input type="range" id="explode" min="0" max="1" step="0.01" value="0">
+        </div>
+        <div class="tool">
+          <label><input type="checkbox" id="section"> Section</label>
+          <input type="range" id="sectionPos" min="0" max="1" step="0.002" value="0.5" aria-label="Section position">
+        </div>
+        <div class="tool">
+          <label><input type="checkbox" id="checkers" checked> Checkers</label>
+        </div>
+        <div class="tool presets">
+          <button data-preset="open">Open</button>
+          <button data-preset="top">Top</button>
+          <button data-preset="closed">Closed</button>
+          <button data-preset="corner">Corner</button>
+        </div>
+      </div>
+      <div id="glError" class="gl-error" hidden></div>
+    </section>
+
+    <aside class="panel sidebar">
+      <nav class="tabs" id="tabs">
+        <button data-tab="summary" class="active">Summary</button>
+        <button data-tab="bom">Cut list</button>
+        <button data-tab="drawings">Drawings</button>
+        <button data-tab="notes">Build steps</button>
+      </nav>
+      <div class="tab active" id="tab-summary"></div>
+      <div class="tab" id="tab-bom"></div>
+      <div class="tab" id="tab-drawings"></div>
+      <div class="tab" id="tab-notes"></div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

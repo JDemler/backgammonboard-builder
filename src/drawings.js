@@ -1,0 +1,205 @@
+// Dimensioned 2D drawings (SVG strings) generated from the model.
+import { fmt, pinPolys, tailPolys } from './model.js';
+
+let uid = 0;
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const textW = (s) => String(s).length * 6.2 + 4;
+
+/** Maps model mm (x right, y up) onto an SVG canvas of fixed pixel width. */
+class Sheet {
+  constructor({ x0, x1, y0, y1, width = 460, pad = [30, 30, 30, 30] }) {
+    Object.assign(this, { x0, y1, pad, w: width });
+    this.s = (width - pad[1] - pad[3]) / (x1 - x0);
+    this.h = (y1 - y0) * this.s + pad[0] + pad[2];
+    this.out = [];
+    this.id = `arrow${++uid}`;
+  }
+  X(x) { return (x - this.x0) * this.s + this.pad[3]; }
+  Y(y) { return (this.y1 - y) * this.s + this.pad[0]; }
+
+  path(pts, cls, close = true) {
+    if (!pts.length) return;
+    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${this.X(p[0]).toFixed(2)},${this.Y(p[1]).toFixed(2)}`).join('');
+    this.out.push(`<path class="${cls}" d="${d}${close ? 'Z' : ''}"/>`);
+  }
+  rect(x0, y0, x1, y1, cls) { this.path([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], cls); }
+  line(x0, y0, x1, y1, cls = 'd-line') { this.path([[x0, y0], [x1, y1]], cls, false); }
+  circle(x, y, r, cls) { this.out.push(`<circle class="${cls}" cx="${this.X(x).toFixed(2)}" cy="${this.Y(y).toFixed(2)}" r="${(r * this.s).toFixed(2)}"/>`); }
+  textPx(px, py, str, { cls = 'd-t', anchor = 'middle' } = {}) {
+    this.out.push(`<text class="${cls}" x="${px.toFixed(1)}" y="${py.toFixed(1)}" text-anchor="${anchor}">${esc(str)}</text>`);
+  }
+  text(x, y, str, { dx = 0, dy = 0, ...o } = {}) { this.textPx(this.X(x) + dx, this.Y(y) + dy, str, o); }
+  segPx(x1, y1, x2, y2, cls, arrows = false) {
+    const m = arrows ? ` marker-start="url(#${this.id})" marker-end="url(#${this.id})"` : '';
+    this.out.push(`<line class="${cls}" x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}"${m}/>`);
+  }
+
+  /** Horizontal dimension between xa and xb, measured at height y, drawn `off` px away (negative = above). */
+  dimH(xa, xb, y, label, off = -14) {
+    const yb = this.Y(y), yl = yb + off, X1 = this.X(xa), X2 = this.X(xb), sg = Math.sign(off) || -1;
+    this.segPx(X1, yb + sg * 2, X1, yl + sg * 4, 'd-ext');
+    this.segPx(X2, yb + sg * 2, X2, yl + sg * 4, 'd-ext');
+    this.segPx(X1, yl, X2, yl, 'd-dim', true);
+    const ty = off < 0 ? yl - 4 : yl + 12;
+    if (Math.abs(X2 - X1) > textW(label)) this.textPx((X1 + X2) / 2, ty, label, { cls: 'd-dt' });
+    else this.textPx(Math.max(X1, X2) + 5, yl + 4, label, { cls: 'd-dt', anchor: 'start' });
+  }
+
+  /** Vertical dimension between ya and yb, measured at x, drawn `off` px away (negative = left). */
+  dimV(ya, yb, x, label, off = -14) {
+    const xb = this.X(x), xl = xb + off, Y1 = this.Y(ya), Y2 = this.Y(yb), sg = Math.sign(off) || -1;
+    this.segPx(xb + sg * 2, Y1, xl + sg * 4, Y1, 'd-ext');
+    this.segPx(xb + sg * 2, Y2, xl + sg * 4, Y2, 'd-ext');
+    this.segPx(xl, Y1, xl, Y2, 'd-dim', true);
+    const ty = (Y1 + Y2) / 2 + 4;
+    this.textPx(off < 0 ? xl - 5 : xl + 5, ty, label, { cls: 'd-dt', anchor: off < 0 ? 'end' : 'start' });
+  }
+
+  /** Callout: from model point (x, y) to a label offset by (dx, dy) px. */
+  leader(x, y, dx, dy, label) {
+    const X = this.X(x), Y = this.Y(y);
+    this.out.push(`<circle class="d-dot" cx="${X.toFixed(1)}" cy="${Y.toFixed(1)}" r="1.8"/>`);
+    this.segPx(X, Y, X + dx, Y + dy, 'd-ext');
+    this.textPx(X + dx + (dx < 0 ? -3 : 3), Y + dy + 4, label, { cls: 'd-dt', anchor: dx < 0 ? 'end' : 'start' });
+  }
+
+  svg(title, note = '') {
+    const defs = `<defs><marker id="${this.id}" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="d-arrow" d="M0,1.5 L10,5 L0,8.5z"/></marker></defs>`;
+    return `<figure class="drawing"><figcaption>${esc(title)}</figcaption>`
+      + `<svg viewBox="0 0 ${Math.ceil(this.w)} ${Math.ceil(this.h)}" role="img" aria-label="${esc(title)}">${defs}${this.out.join('')}</svg>`
+      + (note ? `<p class="d-note">${note}</p>` : '') + '</figure>';
+  }
+}
+
+/** Wall ↔ bottom joint (the interlocking grooves), cross-section, large scale. */
+export function jointDetail(D) {
+  const { t, k, r, s, g, tb } = D;
+  const felt = D.p.feltT;
+  const xR = t + 12, yTop = tb + felt + 8, gw = r - s;
+  const S = new Sheet({ x0: -7, x1: xR + 1, y0: -5.5, y1: yTop, width: 460, pad: [34, 70, 14, 44] });
+
+  S.path([[0, r], [t, r], [t, r + k], [gw, r + k], [gw, r + 2 * k], [t, r + 2 * k], [t, yTop], [0, yTop]], 'd-wood');
+  S.path([[xR, 0], [r, 0], [r, tb - 2 * k], [r + g, tb - 2 * k], [r + g, tb - k], [r, tb - k], [r, tb], [xR, tb]], 'd-panel');
+  S.rect(t, tb, xR, tb + felt, 'd-felt');
+  S.line(-1.5, yTop, t + 1.5, yTop, 'd-break');
+  S.line(xR, -1, xR, tb + felt + 1, 'd-break');
+  S.line(-6, 0, xR, 0, 'd-ground');
+
+  S.text(t / 2, (yTop + tb + felt) / 2, 'wall', { cls: 'd-lbl', dy: 4 });
+  S.text((r + g + xR) / 2, tb / 2, 'bottom', { cls: 'd-lbl', dy: 4 });
+  S.text((t + xR) / 2, tb + felt / 2, 'felt', { cls: 'd-lbl d-lbl-light', dy: 4 });
+
+  S.dimH(0, t, yTop, `t ${fmt(t)}`, -16);
+  S.dimH(0, r, 0, `r ${fmt(r)}`, 18);
+  S.dimH(r, r + g, 0, `g ${fmt(g)} = blade height`, 38);
+  S.dimV(0, r, 0, `r ${fmt(r)}`, -16);
+  S.dimV(r, r + k, 0, `k ${fmt(k)}`, -16);
+  S.dimV(r + k, r + 2 * k, 0, `k ${fmt(k)}`, -16);
+  S.dimV(0, tb, xR, `${fmt(tb)} = r + 2k`, 14);
+  S.dimV(tb, tb + felt, xR, `felt ${fmt(felt)}`, 14);
+  if (s > 0) {
+    S.leader(gw + s / 2, r + 1.5 * k, -26, -38, `s ${fmt(s)}`);
+    S.leader(t + s / 2, r + 0.5 * k, 34, 22, `s ${fmt(s)}`);
+  }
+  return S.svg('Detail — wall / bottom joint (section, any wall)',
+    `One table-saw setup cuts both grooves: fence ${fmt(k)} mm from the blade, blade ${fmt(g)} mm high. `
+    + 'Walls: inside face down, bottom edge on the fence. Bottom: on edge, top face against the fence, all four edges.');
+}
+
+/** Dovetail layout: tail board outside face + pin board end grain. */
+export function dovetailDrawing(D) {
+  const { t, h, k, r, s, dt } = D;
+  if (!dt.valid) return '<p class="warn">Dovetail layout does not fit the wall height — see the checks.</p>';
+  const tailLen = t + 20, pinX0 = tailLen + 18;
+  const S = new Sheet({ x0: -1, x1: pinX0 + t + 1, y0: 0, y1: h, width: 460, pad: [40, 66, 30, 62] });
+
+  const pts = [[tailLen, 0], [t, 0]];
+  for (const poly of tailPolys(D, 0, t)) pts.push(poly[1], poly[0], poly[3], poly[2]);
+  pts.push([t, h], [tailLen, h]);
+  S.path(pts, 'd-wood');
+  S.line(t, 0, t, h, 'd-scribe');
+  S.line(t, k, tailLen, k, 'd-hidden');
+  S.line(t, 2 * k, tailLen, 2 * k, 'd-hidden');
+  S.text(tailLen, h, 'tail board — outside face', { anchor: 'end', dy: -26, cls: 'd-cap' });
+
+  for (const poly of pinPolys(D)) S.path(poly.map(([w, v]) => [pinX0 + w, v]), 'd-endgrain');
+  S.rect(pinX0 + (r - s), k, pinX0 + t, 2 * k, 'd-cut');
+  S.text(pinX0 + t / 2, h, 'pin board — end', { dy: -26, cls: 'd-cap' });
+  S.text(pinX0, 0, 'out', { dy: 13, cls: 'd-dt' });
+  S.text(pinX0 + t, 0, 'in', { dy: 13, cls: 'd-dt' });
+
+  const ys = [0, ...dt.tails.flat(), h];
+  for (let i = 0; i < ys.length - 1; i++) S.dimV(ys[i], ys[i + 1], 0, fmt(ys[i + 1] - ys[i]), -14);
+  S.dimH(0, t, h, `${fmt(t)}`, -10);
+  S.dimV(0, h, pinX0 + t, `h ${fmt(h)}`, 14);
+
+  return S.svg(`Dovetails — ${dt.n} tail${dt.n > 1 ? 's' : ''}, 1:${fmt(dt.ratio)} (${fmt(dt.angleDeg)}°)`,
+    `Measured on the outside face (left chain). Tails ${fmt(dt.tailW)} → ${fmt(dt.tailBase)} mm, pins ${fmt(dt.pin)} → ${fmt(dt.pinBase)} mm, `
+    + `taper ${fmt(dt.taper, 2)} mm per side. Baseline = wall thickness ${fmt(t)} mm. `
+    + `The bottom groove (dashed) runs out inside the bottom half-pin; in the pin board it shows as a ${fmt(k)} × ${fmt(t - r + s)} mm slot on the outside — plug it or stop the groove.`);
+}
+
+/** Cross-section through the closed box (across X, at mid length). */
+export function sectionDrawing(D) {
+  const { W, H, t, k, r, s, g, tb, p } = D;
+  const S = new Sheet({ x0: 0, x1: W, y0: 0, y1: 2 * H, width: 460, pad: [16, 92, 34, 16] });
+  const tray = (flip) => {
+    const Y = (y) => (flip ? 2 * H - y : y);
+    const P = (pts, cls) => S.path(pts.map(([x, y]) => [x, Y(y)]), cls);
+    const wall = (x0, d) => P([[x0, r], [x0 + d * t, r], [x0 + d * t, r + k], [x0 + d * (r - s), r + k], [x0 + d * (r - s), r + 2 * k],
+      [x0 + d * t, r + 2 * k], [x0 + d * t, H], [x0, H]], 'd-wood');
+    wall(0, 1);
+    wall(W, -1);
+    P([[r, 0], [W - r, 0], [W - r, tb - 2 * k], [W - r - g, tb - 2 * k], [W - r - g, tb - k], [W - r, tb - k], [W - r, tb],
+      [r, tb], [r, tb - k], [r + g, tb - k], [r + g, tb - 2 * k], [r, tb - 2 * k]], 'd-panel');
+    P([[D.x.field0, tb], [D.x.field1, tb], [D.x.field1, tb + p.feltT], [D.x.field0, tb + p.feltT]], 'd-felt');
+    if (D.hasTray) {
+      P([[D.x.div1, tb], [D.x.tray1, tb], [D.x.tray1, tb + p.feltT], [D.x.div1, tb + p.feltT]], 'd-felt');
+      P([[D.x.div0, tb], [D.x.div1, tb], [D.x.div1, H], [D.x.div0, H]], 'd-wood');
+    }
+    if (p.barStrip > 0) P([[t, tb], [t + p.barStrip, tb], [t + p.barStrip, H], [t, H]], 'd-wood');
+    const e = p.hingeOffset, hd = p.hingeDia / 2;
+    P([[e - hd, H - p.hingeDepth], [e + hd, H - p.hingeDepth], [e + hd, H], [e - hd, H]], 'd-brass');
+  };
+  tray(false);
+  tray(true);
+
+  const cx = D.x.field0 + D.fieldX * 0.62, yF = D.y.felt;
+  for (let i = 0; i < p.stackCount; i++) S.rect(cx - D.R, yF + i * p.checkerT, cx + D.R, yF + (i + 1) * p.checkerT, i % 2 ? 'd-checker2' : 'd-checker');
+
+  S.dimH(0, W, 0, `${fmt(W)}`, 18);
+  S.dimV(0, H, W, `${fmt(H)}`, 12);
+  S.dimV(0, 2 * H, W, `${fmt(2 * H)}`, 50);
+  S.dimV(yF, 2 * H - yF, cx + D.R, `${fmt(D.closedInterior)}`, 12);
+  return S.svg('Section — closed box (across, through the middle)',
+    `Felt ↔ felt ${fmt(D.closedInterior)} mm, felt → rim ${fmt(D.playDepth)} mm per half. Brass = hinge bore Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)}.`);
+}
+
+/** Top view of the open board. */
+export function topDrawing(D) {
+  const { W, L, t, p } = D;
+  const S = new Sheet({ x0: -W, x1: W, y0: 0, y1: L, width: 460, pad: [30, 60, 34, 8] });
+  const Z = (z) => L - z; // near end (player side) at the bottom
+  for (const sx of [1, -1]) {
+    const X = (x) => sx * x;
+    S.path([[X(0), Z(0)], [X(W), Z(0)], [X(W), Z(L)], [X(0), Z(L)]], 'd-wood');
+    S.path([[X(t), Z(t)], [X(W - t), Z(t)], [X(W - t), Z(L - t)], [X(t), Z(L - t)]], 'd-felt');
+    if (p.barStrip > 0) S.path([[X(t), Z(t)], [X(t + p.barStrip), Z(t)], [X(t + p.barStrip), Z(L - t)], [X(t), Z(L - t)]], 'd-wood');
+    if (D.hasTray) S.path([[X(D.x.div0), Z(t)], [X(D.x.div1), Z(t)], [X(D.x.div1), Z(L - t)], [X(D.x.div0), Z(L - t)]], 'd-wood');
+    for (const z of D.hinge.z) S.circle(X(p.hingeOffset), Z(z), p.hingeDia / 2, 'd-brass');
+  }
+  for (const pt of D.points) {
+    const sx = pt.tray === 'A' ? 1 : -1, hw = D.pw / 2 - 0.4;
+    S.path([[sx * (pt.xc - hw), Z(pt.zBase)], [sx * (pt.xc + hw), Z(pt.zBase)], [sx * pt.xc, Z(pt.zTip)]], pt.color === 'A' ? 'd-pointA' : 'd-pointB');
+  }
+  for (const c of D.checkers) S.circle((c.tray === 'A' ? 1 : -1) * c.x, Z(c.z), D.R - 0.5, c.color === 'white' ? 'd-checker' : 'd-checker2');
+
+  const pA = D.points[0]; // point 1, tray A near row
+  S.dimH(-W, W, L, `${fmt(2 * W)}`, -14);
+  S.dimH(0, W, 0, `${fmt(W)}`, 16);
+  S.dimH(pA.xc - D.pw / 2, pA.xc + D.pw / 2, 0, `${fmt(D.pw)}`, 16);
+  S.dimV(0, L, W, `${fmt(L)}`, 26);
+  S.dimV(Z(pA.zBase), Z(pA.zTip), W, `${fmt(D.pl)}`, 8);
+  return S.svg('Top view — open board',
+    `Bar ${fmt(D.barWidth)} mm. Points ${fmt(D.pw)} × ${fmt(D.pl)} mm, gap between tips ${fmt(p.centerGap)} mm. Brass dots = hinges at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm.`);
+}

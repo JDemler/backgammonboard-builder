@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "blender": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/home/jakob/development/blender_mcp/mcp",
+        "blender-mcp"
+      ],
+      "env": {}
+    }
+  }
+}
