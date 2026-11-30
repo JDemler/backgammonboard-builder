@@ -51,11 +51,19 @@
         <div class="tool">
           <label><input type="checkbox" id="checkers" checked> Checkers</label>
         </div>
+        <div class="tool" title="Bear off any number of checkers into the tray">
+          <span>Borne off</span>
+          <label for="offW"><span class="dot dot-w"></span><output id="offWOut">0</output></label>
+          <input type="range" id="offW" min="0" max="15" step="1" value="0" class="short">
+          <label for="offB"><span class="dot dot-b"></span><output id="offBOut">0</output></label>
+          <input type="range" id="offB" min="0" max="15" step="1" value="0" class="short">
+        </div>
         <div class="tool presets">
           <button data-preset="open">Open</button>
           <button data-preset="top">Top</button>
           <button data-preset="closed">Closed</button>
           <button data-preset="corner">Corner</button>
+          <button data-preset="tray">Tray</button>
         </div>
       </div>
       <div id="glError" class="gl-error" hidden></div>

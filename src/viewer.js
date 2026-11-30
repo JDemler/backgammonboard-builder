@@ -2,11 +2,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { pinPolys, tailPolys } from './model.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { pinPolys, tailPolys, position } from './model.js';
 
 const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const AX_UVW = [0, 1, 2]; // polygon in (u, v), extruded along w
 const AX_WVU = [2, 1, 0]; // polygon in (w, v), extruded along u
+const AX_XZY = [0, 2, 1]; // polygon in (x, z) (plan view), extruded along y
 const BIG = 1e6;
 
 // ------------------------------------------------------------ 2D polygon helpers
@@ -64,27 +66,35 @@ const isOddPermutation = (a) => {
 class PrismBuilder {
   constructor() { this.v = []; }
 
-  prism(poly, c0, c1, axes) {
+  /** Extrude polygon `poly` (optionally with `holes`) in the (a, b) plane from c0 to c1. */
+  prism(poly, c0, c1, axes, holes = []) {
     if (!poly || c1 - c0 < 1e-6) return this;
     let P = cleanPoly(poly);
     if (P.length < 3) return this;
     const A = signedArea(P);
     if (Math.abs(A) < 1e-6) return this;
-    if (A < 0) P = P.slice().reverse();
+    if (A < 0) P = P.slice().reverse();                       // outer ring counter-clockwise
+    const Hs = holes.map(cleanPoly).filter((h) => h.length >= 3 && Math.abs(signedArea(h)) > 1e-6)
+      .map((h) => (signedArea(h) > 0 ? h.slice().reverse() : h)); // holes clockwise
+    const all = P.concat(...Hs);
     const odd = isOddPermutation(axes);
     const at = (a, b, c) => { const o = [0, 0, 0]; o[axes[0]] = a; o[axes[1]] = b; o[axes[2]] = c; return o; };
     const tri = (p, q, r) => (odd ? this.v.push(p, r, q) : this.v.push(p, q, r));
-    const faces = THREE.ShapeUtils.triangulateShape(P.map(([a, b]) => new THREE.Vector2(a, b)), []);
+    const v2 = (ring) => ring.map(([a, b]) => new THREE.Vector2(a, b));
+    const faces = THREE.ShapeUtils.triangulateShape(v2(P), Hs.map(v2));
     for (let [i, j, l] of faces) {
-      if (signedArea([P[i], P[j], P[l]]) < 0) [j, l] = [l, j];
-      const a = P[i], b = P[j], c = P[l];
+      if (signedArea([all[i], all[j], all[l]]) < 0) [j, l] = [l, j];
+      const a = all[i], b = all[j], c = all[l];
       tri(at(a[0], a[1], c1), at(b[0], b[1], c1), at(c[0], c[1], c1));
       tri(at(a[0], a[1], c0), at(c[0], c[1], c0), at(b[0], b[1], c0));
     }
-    for (let i = 0; i < P.length; i++) {
-      const a = P[i], b = P[(i + 1) % P.length];
-      tri(at(a[0], a[1], c0), at(b[0], b[1], c0), at(b[0], b[1], c1));
-      tri(at(a[0], a[1], c0), at(b[0], b[1], c1), at(a[0], a[1], c1));
+    // Side walls: with CCW outer / CW holes, "right of the edge" is always outside the solid.
+    for (const ring of [P, ...Hs]) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        tri(at(a[0], a[1], c0), at(b[0], b[1], c0), at(b[0], b[1], c1));
+        tri(at(a[0], a[1], c0), at(b[0], b[1], c1), at(a[0], a[1], c1));
+      }
     }
     return this;
   }
@@ -108,7 +118,7 @@ class PrismBuilder {
    * Build a BufferGeometry. UVs are box-projected in the local frame with the wood grain running
    * along local axis `grain`; end-grain faces get a darker vertex colour.
    */
-  geometry({ matrix = null, grain = 0, uvOff = [0, 0], endTint = 0.6 } = {}) {
+  geometry({ matrix = null, grain = 0, uvOff = [0, 0], endTint = 0.6, endScale = 1 / 60 } = {}) {
     const T = this.v, n = T.length;
     const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
     const uv = new Float32Array(n * 2), col = new Float32Array(n * 3);
@@ -122,7 +132,7 @@ class PrismBuilder {
       const ab = N.map(Math.abs);
       const d = ab[0] >= ab[1] && ab[0] >= ab[2] ? 0 : ab[1] >= ab[2] ? 1 : 2;
       let ia, ib, c, su, sv;
-      if (d === grain) { [ia, ib] = [0, 1, 2].filter((q) => q !== d); c = endTint; su = 1 / 60; sv = 1 / 60; }
+      if (d === grain) { [ia, ib] = [0, 1, 2].filter((q) => q !== d); c = endTint; su = endScale; sv = endScale; }
       else { ia = grain; ib = 3 - d - grain; c = 1; su = 1 / 250; sv = 1 / 60; }
       nv.set(N[0], N[1], N[2]).normalize();
       if (matrix) nv.applyMatrix3(nm).normalize();
@@ -217,6 +227,17 @@ function buildPanel(D) {
   return B;
 }
 
+/** Point cut-outs of one tray in plan view (x, z), kept clear of the felt edge and of each other. */
+function pointTriangles(D, which) {
+  const { t, L } = D, hb = D.pointBase / 2, mid = L / 2;
+  return D.points.filter((q) => q.tray === which).map((pt) => {
+    const near = pt.row === 'near';
+    const zb = near ? Math.min(pt.zBase, L - t - 0.5) : Math.max(pt.zBase, t + 0.5);
+    const zt = near ? Math.max(pt.zTip, mid + 0.3) : Math.min(pt.zTip, mid - 0.3);
+    return { fill: pt.fill, tri: [[pt.xc - hb, zb], [pt.xc + hb, zb], [pt.xc, zt]] };
+  });
+}
+
 // ------------------------------------------------------------ procedural textures
 
 function mulberry32(a) {
@@ -287,13 +308,50 @@ function feltTexture() {
   return tex;
 }
 
+// ------------------------------------------------------------ dice & doubling cube
+
+const PIPS = {
+  1: [[0.5, 0.5]], 2: [[0.27, 0.27], [0.73, 0.73]], 3: [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+  4: [[0.27, 0.27], [0.73, 0.27], [0.27, 0.73], [0.73, 0.73]],
+  5: [[0.27, 0.27], [0.73, 0.27], [0.5, 0.5], [0.27, 0.73], [0.73, 0.73]],
+  6: [[0.28, 0.24], [0.72, 0.24], [0.28, 0.5], [0.72, 0.5], [0.28, 0.76], [0.72, 0.76]],
+};
+// BoxGeometry face order: +x, -x, +y, -y, +z, -z
+const DIE_FACES = [3, 4, 1, 6, 2, 5];
+const CUBE_FACES = [2, 4, 64, 32, 8, 16];
+
+function faceTexture(draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  draw(c.getContext('2d'));
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const dieFace = (n, bg, pip) => faceTexture((g) => {
+  g.fillStyle = bg; g.fillRect(0, 0, 128, 128); g.fillStyle = pip;
+  for (const [x, y] of PIPS[n]) { g.beginPath(); g.arc(x * 128, y * 128, 11, 0, Math.PI * 2); g.fill(); }
+});
+const cubeFace = (n) => faceTexture((g) => {
+  g.fillStyle = '#f3eee2'; g.fillRect(0, 0, 128, 128); g.fillStyle = '#1d1a17';
+  g.font = 'bold 56px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(n), 64, 68);
+});
+
+/** Rotation that brings face `value` to the top (+y), plus a little yaw so it looks placed by hand. */
+function faceUp(faces, value, yawDeg) {
+  const i = faces.indexOf(value);
+  const e = [[0, 0, Math.PI / 2], [0, 0, -Math.PI / 2], [0, 0, 0], [Math.PI, 0, 0], [-Math.PI / 2, 0, 0], [Math.PI / 2, 0, 0]][i] ?? [0, 0, 0];
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...e));
+  return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(yawDeg)).multiply(q);
+}
+
 // ------------------------------------------------------------ viewer
 
 export class Viewer {
   constructor(el, { onViewChange } = {}) {
     this.el = el;
     this.onViewChange = onViewChange;
-    this.view = { open: 180, explode: 0, section: false, sectionPos: 0.5, checkers: true };
+    this.view = { open: 180, explode: 0, section: false, sectionPos: 0.5, checkers: true, off: { white: 0, black: 0 } };
     this.explodables = [];
     this.gameGroups = [];
 
@@ -337,12 +395,13 @@ export class Viewer {
 
     this.clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), BIG);
     const clip = [this.clipPlane];
-    const wood = woodTexture();
+    const wood = woodTexture(), feltTex = feltTexture();
     this.mats = {
       wood: new THREE.MeshStandardMaterial({ map: wood, vertexColors: true, roughness: 0.5, clippingPlanes: clip }),
       panel: new THREE.MeshStandardMaterial({ map: wood, vertexColors: true, roughness: 0.65, clippingPlanes: clip }),
-      felt: new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 1, clippingPlanes: clip }),
-      points: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide, clippingPlanes: clip }),
+      felt: new THREE.MeshStandardMaterial({ map: feltTex, roughness: 1, clippingPlanes: clip }),
+      pointA: new THREE.MeshStandardMaterial({ map: feltTex, roughness: 1, clippingPlanes: clip }),
+      pointB: new THREE.MeshStandardMaterial({ map: feltTex, roughness: 1, clippingPlanes: clip }),
       brass: new THREE.MeshStandardMaterial({ color: 0xc9a14a, metalness: 0.9, roughness: 0.3, clippingPlanes: clip }),
       white: new THREE.MeshStandardMaterial({ color: 0xf1e9d6, roughness: 0.35, clippingPlanes: clip }),
       black: new THREE.MeshStandardMaterial({ color: 0x2b201b, roughness: 0.35, clippingPlanes: clip }),
@@ -351,7 +410,7 @@ export class Viewer {
     // clipped solid you see those back faces, which reads as a filled cut surface. The negative
     // polygon offset lets a cap win against a touching part's face lying in the same plane.
     this.caps = {};
-    for (const key of ['wood', 'strip', 'panel', 'felt', 'brass', 'white', 'black']) {
+    for (const key of ['wood', 'strip', 'panel', 'felt', 'pointA', 'pointB', 'brass', 'white', 'black']) {
       this.caps[key] = new THREE.MeshBasicMaterial({
         side: THREE.BackSide, clippingPlanes: clip, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
       });
@@ -374,10 +433,14 @@ export class Viewer {
     this.D = D;
     const { p } = D;
     this.mats.wood.color.set(p.woodColor);
-    this.mats.panel.color.set(p.panelMat === 'ply' ? '#d9c29a' : p.woodColor);
+    this.mats.panel.color.set(p.woodColor);
     this.mats.felt.color.set(p.feltColor);
+    this.mats.pointA.color.set(p.pointColorA);
+    this.mats.pointB.color.set(p.pointColorB);
+    // Same wood everywhere, so the section caps use different shades to tell walls, strips and bottom apart.
+    const shade = { strip: 0.38, panel: 0.3 };
     for (const [key, cap] of Object.entries(this.caps)) {
-      cap.color.copy(this.mats[key === 'strip' ? 'wood' : key].color).multiplyScalar(key === 'strip' ? 0.36 : 0.5);
+      cap.color.copy(this.mats[key === 'strip' ? 'wood' : key].color).multiplyScalar(shade[key] ?? 0.5);
     }
 
     if (this.board) {
@@ -402,6 +465,7 @@ export class Viewer {
     this.board = board;
     this.pivot = pivot;
     this.scene.add(board);
+    this._fillGame();
     this.applyView();
     if (!this._framed) { this.preset('open', false); this._framed = true; }
   }
@@ -445,17 +509,36 @@ export class Viewer {
       add(this._solid(geo, 'wood', 'strip'), [0, 0.9, 0]);
     }
 
-    const felt = (x0, x1) => {
-      const m = this._solid(new THREE.BoxGeometry(x1 - x0, p.feltT, L - 2 * t), 'felt');
-      m.position.set((x0 + x1) / 2, tb + p.feltT / 2, L / 2);
+    // Ground felt with the points cut out; the bottom shows through or a felt inlay fills the hole.
+    const feltGeo = (b) => b.geometry({ grain: 1, endTint: 1, endScale: 1 / 40 });
+    const tris = pointTriangles(D, which);
+    const field = [[D.x.field0, t], [D.x.field1, t], [D.x.field1, L - t], [D.x.field0, L - t]];
+    add(this._solid(feltGeo(new PrismBuilder().prism(field, tb, tb + p.feltT, AX_XZY, tris.map((q) => q.tri))), 'felt'), [0, 1.6, 0]);
+    for (const key of ['A', 'B']) {
+      const mine = tris.filter((q) => q.fill === key);
+      if (!mine.length) continue;
+      const b = new PrismBuilder();
+      for (const q of mine) b.prism(q.tri, tb, tb + p.feltT, AX_XZY);
+      add(this._solid(feltGeo(b), `point${key}`), [0, 1.6, 0]);
+    }
+    if (D.hasTray) {
+      const m = this._solid(new THREE.BoxGeometry(D.x.tray1 - D.x.div1, p.feltT, L - 2 * t), 'felt');
+      m.position.set((D.x.div1 + D.x.tray1) / 2, tb + p.feltT / 2, L / 2);
       add(m, [0, 1.6, 0]);
-    };
-    felt(D.x.field0, D.x.field1);
-    if (D.hasTray) felt(D.x.div1, D.x.tray1);
+    }
 
-    const pts = new THREE.Mesh(this._pointsGeometry(D, which), this.mats.points);
-    pts.castShadow = false;
-    add(pts, [0, 1.75, 0]);
+    if (D.hasTray) {
+      const tr = D.tray, yF = D.y.felt;
+      tr.crosses.forEach(([z0, z1], i) => {
+        const geo = new PrismBuilder().box(tr.x0, tr.x1, yF, H, z0, z1).geometry({ grain: 0, uvOff: [seed + i * 0.17, 0.3] });
+        add(this._solid(geo, 'wood', 'strip'), [0, 1.9, 0]);
+      });
+      if (tr.ribs.length) {
+        const b = new PrismBuilder();
+        for (const [z0, z1] of tr.ribs) b.box(tr.x0, tr.x1, yF, yF + tr.ribH, z0, z1);
+        add(this._solid(b.geometry({ grain: 0, uvOff: [seed, 0.9] }), 'wood', 'strip'), [0, 1.9, 0]);
+      }
+    }
 
     for (const z of D.hinge.z) {
       const cyl = this._solid(new THREE.CylinderGeometry(p.hingeDia / 2, p.hingeDia / 2, p.hingeDepth, 32), 'brass');
@@ -463,12 +546,8 @@ export class Viewer {
       add(cyl, [0, 2.4, 0]);
     }
 
-    const game = new THREE.Group();
-    for (const c of D.checkers.filter((c) => c.tray === which)) {
-      const m = this._solid(this.checkerGeo, c.color);
-      m.position.set(c.x, D.y.felt + 0.1 + c.layer * (p.checkerT + 0.05), c.z);
-      game.add(m);
-    }
+    const game = new THREE.Group(); // filled by _fillGame (depends on the bear-off view setting)
+    game.userData.tray = which;
     this.gameGroups.push(add(game, [0, 2.2, 0]));
 
     if (which === 'A') {
@@ -485,22 +564,47 @@ export class Viewer {
     return g;
   }
 
-  _pointsGeometry(D, which) {
-    const pos = [], col = [];
-    const cA = new THREE.Color(D.p.pointColorA), cB = new THREE.Color(D.p.pointColorB);
-    const y = D.y.felt + 0.15, hw = D.pw / 2 - 0.4;
-    for (const pt of D.points.filter((q) => q.tray === which)) {
-      const A = [pt.xc - hw, y, pt.zBase], B = [pt.xc + hw, y, pt.zBase], C = [pt.xc, y, pt.zTip];
-      const up = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
-      for (const v of up >= 0 ? [A, B, C] : [A, C, B]) pos.push(...v);
-      const c = pt.color === 'A' ? cA : cB;
-      for (let i = 0; i < 3; i++) col.push(c.r, c.g, c.b);
+  /** (Re)place checkers, cube and dice for the current bear-off setting. */
+  _fillGame() {
+    const D = this.D;
+    if (!D) return;
+    const P = position(D, this.view.off);
+    const T = D.p.checkerT;
+    for (const g of this.gameGroups) {
+      g.clear();
+      const which = g.userData.tray;
+      for (const c of P.checkers.filter((q) => q.tray === which)) {
+        const m = this._solid(this.checkerGeo, c.color);
+        if (c.pose === 'edge') {
+          // stand on edge, top leaning towards -z (lean −1) or +z (lean +1)
+          const th = c.lean < 0 ? Math.PI / 2 - c.angle : -(Math.PI / 2 - c.angle);
+          m.rotation.x = th;
+          m.position.set(c.x, c.cy, c.cz).addScaledVector(new THREE.Vector3(0, Math.cos(th), Math.sin(th)), -T / 2);
+        } else m.position.set(c.x, c.y, c.z);
+        g.add(m);
+      }
+      P.props.filter((q) => q.tray === which).forEach((pr, i) => g.add(this._prop(pr, i)));
+      g.traverse((o) => { if (o.isMesh && !o.userData.cap) { o.castShadow = true; o.receiveShadow = true; } });
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.computeVertexNormals();
-    return geo;
+  }
+
+  _prop(pr, i) {
+    const cube = pr.type === 'cube';
+    const size = cube ? this.D.p.cubeSize : this.D.p.diceSize;
+    this._propGeo ??= {};
+    const key = `${pr.type}:${size}`;
+    this._propGeo[key] ??= new RoundedBoxGeometry(size, size, size, 3, size * 0.12);
+    this._propMats ??= {};
+    const mk = cube ? 'cube' : pr.color;
+    this._propMats[mk] ??= (cube ? CUBE_FACES.map(cubeFace) : DIE_FACES.map((n) => (pr.color === 'white' ? dieFace(n, '#f6f1e6', '#1b1714') : dieFace(n, '#231a16', '#f2ead8'))))
+      .map((map) => new THREE.MeshStandardMaterial({ map, roughness: 0.35, clippingPlanes: [this.clipPlane] }));
+    const m = new THREE.Mesh(this._propGeo[key], this._propMats[mk]);
+    const cap = new THREE.Mesh(this._propGeo[key], this.caps.white);
+    cap.userData.cap = true;
+    m.add(cap);
+    m.position.set(pr.x, pr.y, pr.z);
+    m.quaternion.copy(faceUp(cube ? CUBE_FACES : DIE_FACES, pr.value, ((i * 37) % 30) - 15));
+    return m;
   }
 
   _checkerGeometry(dia, T) {
@@ -515,6 +619,7 @@ export class Viewer {
   setView(patch) {
     Object.assign(this.view, patch);
     if ('open' in patch) this.anim = null;
+    if ('off' in patch) this._fillGame();
     this.applyView();
   }
 
@@ -557,6 +662,12 @@ export class Viewer {
         pos = from(tgt, [0.65, 0.5, 0.75], fit(0.5 * Math.hypot(W, L, 2 * H)) * 0.95);
         break;
       case 'corner': tgt = new THREE.Vector3(W - 18, H * 0.5, L / 2 - 18); pos = new THREE.Vector3(W + 95, H + 75, L / 2 + 135); break;
+      case 'tray': {
+        const xc = D.tray.xc;
+        tgt = new THREE.Vector3(xc - 30, H * 0.5, 10);
+        pos = new THREE.Vector3(xc + 330, H + 400, 430);
+        break;
+      }
       case 'section': {
         const zc = -L / 2 + this.view.sectionPos * L;
         if (this.view.open < 90) { // closed: hinge side of the closed box

@@ -17,10 +17,10 @@ class Sheet {
   X(x) { return (x - this.x0) * this.s + this.pad[3]; }
   Y(y) { return (this.y1 - y) * this.s + this.pad[0]; }
 
-  path(pts, cls, close = true) {
+  path(pts, cls, close = true, fill = null) {
     if (!pts.length) return;
     const d = pts.map((p, i) => `${i ? 'L' : 'M'}${this.X(p[0]).toFixed(2)},${this.Y(p[1]).toFixed(2)}`).join('');
-    this.out.push(`<path class="${cls}" d="${d}${close ? 'Z' : ''}"/>`);
+    this.out.push(`<path class="${cls}"${fill ? ` style="fill:${fill}"` : ''} d="${d}${close ? 'Z' : ''}"/>`);
   }
   rect(x0, y0, x1, y1, cls) { this.path([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], cls); }
   line(x0, y0, x1, y1, cls = 'd-line') { this.path([[x0, y0], [x1, y1]], cls, false); }
@@ -183,14 +183,20 @@ export function topDrawing(D) {
   for (const sx of [1, -1]) {
     const X = (x) => sx * x;
     S.path([[X(0), Z(0)], [X(W), Z(0)], [X(W), Z(L)], [X(0), Z(L)]], 'd-wood');
-    S.path([[X(t), Z(t)], [X(W - t), Z(t)], [X(W - t), Z(L - t)], [X(t), Z(L - t)]], 'd-felt');
+    S.path([[X(t), Z(t)], [X(W - t), Z(t)], [X(W - t), Z(L - t)], [X(t), Z(L - t)]], 'd-felt', true, p.feltColor);
     if (p.barStrip > 0) S.path([[X(t), Z(t)], [X(t + p.barStrip), Z(t)], [X(t + p.barStrip), Z(L - t)], [X(t), Z(L - t)]], 'd-wood');
-    if (D.hasTray) S.path([[X(D.x.div0), Z(t)], [X(D.x.div1), Z(t)], [X(D.x.div1), Z(L - t)], [X(D.x.div0), Z(L - t)]], 'd-wood');
+    if (D.hasTray) {
+      const tr = D.tray;
+      S.path([[X(D.x.div0), Z(t)], [X(D.x.div1), Z(t)], [X(D.x.div1), Z(L - t)], [X(D.x.div0), Z(L - t)]], 'd-wood');
+      for (const [z0, z1] of tr.crosses) S.path([[X(tr.x0), Z(z0)], [X(tr.x1), Z(z0)], [X(tr.x1), Z(z1)], [X(tr.x0), Z(z1)]], 'd-wood');
+      for (const [z0, z1] of tr.ribs) S.path([[X(tr.x0), Z(z0)], [X(tr.x1), Z(z0)], [X(tr.x1), Z(z1)], [X(tr.x0), Z(z1)]], 'd-rib');
+    }
     for (const z of D.hinge.z) S.circle(X(p.hingeOffset), Z(z), p.hingeDia / 2, 'd-brass');
   }
   for (const pt of D.points) {
-    const sx = pt.tray === 'A' ? 1 : -1, hw = D.pw / 2 - 0.4;
-    S.path([[sx * (pt.xc - hw), Z(pt.zBase)], [sx * (pt.xc + hw), Z(pt.zBase)], [sx * pt.xc, Z(pt.zTip)]], pt.color === 'A' ? 'd-pointA' : 'd-pointB');
+    const sx = pt.tray === 'A' ? 1 : -1, hw = D.pointBase / 2;
+    const fill = pt.fill === 'wood' ? null : pt.fill === 'A' ? p.pointColorA : p.pointColorB;
+    S.path([[sx * (pt.xc - hw), Z(pt.zBase)], [sx * (pt.xc + hw), Z(pt.zBase)], [sx * pt.xc, Z(pt.zTip)]], 'd-pointWood', true, fill);
   }
   for (const c of D.checkers) S.circle((c.tray === 'A' ? 1 : -1) * c.x, Z(c.z), D.R - 0.5, c.color === 'white' ? 'd-checker' : 'd-checker2');
 
@@ -200,6 +206,31 @@ export function topDrawing(D) {
   S.dimH(pA.xc - D.pw / 2, pA.xc + D.pw / 2, 0, `${fmt(D.pw)}`, 16);
   S.dimV(0, L, W, `${fmt(L)}`, 26);
   S.dimV(Z(pA.zBase), Z(pA.zTip), W, `${fmt(D.pl)}`, 8);
+  if (D.hasTray) S.dimH(-D.x.tray1, -D.x.div1, 0, `${fmt(p.trayW)}`, 16); // tray of the left half
   return S.svg('Top view — open board',
-    `Bar ${fmt(D.barWidth)} mm. Points ${fmt(D.pw)} × ${fmt(D.pl)} mm, gap between tips ${fmt(p.centerGap)} mm. Brass dots = hinges at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm.`);
+    `Bar ${fmt(D.barWidth)} mm. Point pitch ${fmt(D.pw)} mm, cut-outs ${fmt(D.pointBase)} × ${fmt(D.pl)} mm, gap between tips ${fmt(p.centerGap)} mm.`
+    + `${D.hasTray ? ` Bear-off trays ${fmt(p.trayW)} mm${D.tray.rack ? `, ${p.rackSlots} × ${p.rackPer} per player, compartments ${fmt(D.tray.rack.Lc)} mm` : ''}, cube & dice bay ${fmt(p.bayLen)} mm in the middle.` : ''} Brass dots = hinges at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm.`);
+}
+
+/**
+ * 1:1 cutting template for the ground felt of one half (cut two). Units are mm, so it prints at
+ * true size and laser-cutter software imports it at scale. The triangles are also the inlay pieces.
+ */
+export function feltTemplate(D) {
+  const { t, fieldX, innerZ } = D;
+  const hb = D.pointBase / 2, x0 = D.x.field0;
+  const f = (v) => +v.toFixed(3);
+  const tris = D.points.filter((q) => q.tray === 'A').map((pt) => {
+    const pts = [[pt.xc - hb, pt.zBase], [pt.xc + hb, pt.zBase], [pt.xc, pt.zTip]].map(([x, z]) => `${f(x - x0)},${f(z - t)}`);
+    return `  <polygon points="${pts.join(' ')}"/>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Backgammon ground felt, one half (cut 2). ${fmt(fieldX)} × ${fmt(innerZ)} mm, 12 cut-outs ${fmt(D.pointBase)} × ${fmt(D.pl)} mm. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="${f(fieldX)}mm" height="${f(innerZ)}mm" viewBox="0 0 ${f(fieldX)} ${f(innerZ)}">
+<g fill="none" stroke="#ff0000" stroke-width="0.1">
+  <rect x="0" y="0" width="${f(fieldX)}" height="${f(innerZ)}"/>
+${tris.join('\n')}
+</g>
+</svg>
+`;
 }

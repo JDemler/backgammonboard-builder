@@ -14,7 +14,7 @@
   --d-wood: #e3c49b;
   --d-wood-stroke: #6b4523;
   --d-endgrain: #c9a06f;
-  --d-panel: #efe0c2;
+  --d-panel: #cfa476;
   --d-felt: #2f6b4a;
   --d-brass: #d4ad55;
   --d-dim: #3a332d;
@@ -36,7 +36,7 @@
     --d-wood: #8d6a45;
     --d-wood-stroke: #e3c49b;
     --d-endgrain: #6e4f30;
-    --d-panel: #6d5a3f;
+    --d-panel: #6e4f30;
     --d-dim: #ddd3c5;
     --d-cut: #25211d;
   }
@@ -127,6 +127,10 @@ button, select, input { font: inherit; color: inherit; }
 .tool input[type=range] { width: 120px; accent-color: var(--accent); }
 .tool output { font-variant-numeric: tabular-nums; display: inline-block; min-width: 34px; color: var(--muted); }
 .presets { margin-left: auto; gap: 4px; }
+.tool input[type=range].short { width: 70px; }
+.dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; margin-right: 3px; border: 1px solid #7d6f5c; }
+.dot-w { background: #f4ecd9; }
+.dot-b { background: #3a2c24; }
 .gl-error {
   position: absolute; top: 16px; left: 16px; right: 16px; padding: 12px 14px; border-radius: 8px;
   background: color-mix(in srgb, var(--err) 12%, var(--panel)); border: 1px solid var(--err); color: var(--text);
@@ -179,6 +183,9 @@ button, select, input { font: inherit; color: inherit; }
 
 /* ---------- drawings */
 .drawing { margin: 0 0 22px; }
+.dl-bar { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+.dl-bar button { white-space: nowrap; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.dl-bar button:hover { border-color: var(--accent); color: var(--accent); }
 .drawing figcaption { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
 .drawing svg { width: 100%; height: auto; display: block; background: var(--bg); border-radius: 8px; }
 .d-note { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 6px 0 0; }
@@ -190,8 +197,8 @@ button, select, input { font: inherit; color: inherit; }
 .d-cut { fill: var(--d-cut); stroke: var(--d-wood-stroke); stroke-width: 0.8; }
 .d-checker { fill: #f4ecd9; stroke: #7d6f5c; stroke-width: 0.8; }
 .d-checker2 { fill: #3a2c24; stroke: #1b1411; stroke-width: 0.8; }
-.d-pointA { fill: #8b2a2a; }
-.d-pointB { fill: #eadcbc; }
+.d-rib { fill: var(--d-wood-stroke); }
+.d-pointWood { fill: var(--d-panel); stroke: var(--d-wood-stroke); stroke-width: 0.4; }
 .d-line { stroke: var(--d-dim); stroke-width: 1; fill: none; }
 .d-break { stroke: var(--d-dim); stroke-width: 1; stroke-dasharray: 6 3 1 3; fill: none; }
 .d-ground { stroke: var(--muted); stroke-width: 0.8; stroke-dasharray: 2 3; fill: none; }

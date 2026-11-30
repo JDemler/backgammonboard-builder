@@ -1,7 +1,9 @@
 # Backgammon board — parametric designer
 
-A small browser tool for designing a wooden backgammon case: two dovetailed trays with felt,
-cylinder hinges (Einbohrscharniere) and a bottom held by interlocking table-saw grooves.
+A small browser tool for designing a wooden backgammon case: two dovetailed trays with bear-off
+trays, cylinder hinges (Einbohrscharniere), and a solid-wood bottom held by interlocking table-saw
+grooves. The points are cut out of the ground felt, so the bottom shows through (or is inlaid with
+felt); a 1:1 SVG felt template can be downloaded from the Drawings tab.
 Change any dimension and the 3D model, cut list, drawings and build steps update immediately.
 
 ## Run
@@ -28,14 +30,30 @@ and build steps still work.
 Parameters are saved in `localStorage` and in the URL hash (only values that differ from the
 defaults), so **Link** gives you a shareable link to a variant. **Save / Load** writes or reads JSON.
 
+## Simulation
+
+The toolbar under the 3D view has a lid slider, an exploded view, a section cut and **Borne off**
+sliders (0–15 per colour): with anything borne off, the remaining checkers sit in their home boards and
+the borne-off ones go into the tray of the right half: white near, black far. Tray styles (setting
+*Bear-off tray, cube & dice*):
+
+- **rack** — compartments of N checkers standing on edge, leaning against small ribs; the lean angle
+  follows from the compartment length
+- **bay** — open tray with two cross dividers forming a cube & dice bay in the middle
+- **open** — no dividers
+
+The doubling cube sits in the middle bay of the right half, the two pairs of dice in the left half.
+
 ## How the dimensions are derived
 
-- **Point** = checker Ø + clearance wide, *n* × checker Ø + extra long (n = "checkers in a row per point").
+- **Point** pitch = checker Ø + clearance, length = *n* × checker Ø + extra (n = "checkers in a row per point").
+  The cut-out is the pitch minus a felt neck, so the ground felt stays one piece.
 - **Playing field per half** = 6 points + margins; inner length = 2 points + gap + margins.
+  The bear-off tray (divider + tray width) sits on the outer side of each half.
 - **Depth:** a stack of *N* checkers (+ clearance) must fit either between the two felts of the closed
   box (default) or in each open half. Wall height = felt-to-rim depth + felt + 2 × kerf.
 - **Bottom (interlocking grooves):** one saw setup — fence k (kerf) from the blade, blade height
-  g = t − r + s. Panel thickness = r + 2k, panel size = outer size − 2r. The wall extends 2k below
+  g = t − r + s. The bottom is solid wood; s must cover its seasonal swelling (checked). Panel thickness = r + 2k, panel size = outer size − 2r. The wall extends 2k below
   the panel's top face; the panel sits r above the table and r in from the outside → the reveal.
 - **Dovetails:** laid out on the outside face from the bottom edge: bottom half-pin, tails and pins,
   top half-pin. The bottom half-pin must be ≥ 2k + 1 so the through-groove runs out inside it.
