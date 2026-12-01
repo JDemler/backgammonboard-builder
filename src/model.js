@@ -18,6 +18,7 @@ export const GROUPS = [
   { id: 'box', title: 'Box' },
   { id: 'tray', title: 'Bear-off tray, cube & dice' },
   { id: 'dovetail', title: 'Dovetails' },
+  { id: 'router', title: 'Router templates (laser-cut)' },
   { id: 'bottom', title: 'Bottom joint' },
   { id: 'hinge', title: 'Hinges (Einbohrscharniere)' },
   { id: 'material', title: 'Material & look' },
@@ -25,6 +26,7 @@ export const GROUPS = [
 
 const num = (key, group, label, def, min, max, step, extra = {}) =>
   ({ key, group, label, def, min, max, step, unit: 'mm', ...extra });
+const byRouter = (p) => p.dtMethod === 'router';
 
 export const PARAMS = [
   num('checkerDia', 'layout', 'Checker Ø', 45, 25, 60, 0.5),
@@ -82,12 +84,36 @@ export const PARAMS = [
   num('cubeSize', 'tray', 'Doubling cube', 22, 12, 40, 0.5),
   num('diceSize', 'tray', 'Dice', 15, 8, 22, 0.5),
 
-  num('dtTails', 'dovetail', 'Tails per corner', 2, 1, 6, 1, { unit: 'pcs', int: true }),
-  num('dtRatio', 'dovetail', 'Slope 1 :', 8, 4, 12, 0.5, { unit: '' }),
-  num('dtPin', 'dovetail', 'Pin width (narrow side)', 3.5, 1, 20, 0.5),
+  {
+    key: 'dtMethod', group: 'dovetail', label: 'Cut with', type: 'select', def: 'router',
+    options: [['router', 'router + laser-cut templates'], ['hand', 'by hand (any slope)']],
+  },
+  num('dtTails', 'dovetail', 'Tails per corner', 1, 1, 6, 1,
+    { unit: 'pcs', int: true, help: 'Router: the checks say how many fit with your bits' }),
+  num('dtRatio', 'dovetail', 'Slope 1 :', 8, 4, 12, 0.5, { unit: '', when: (p) => p.dtMethod === 'hand' }),
+  num('dtPin', 'dovetail', 'Pin width (narrow side)', 3.5, 1, 40, 0.5,
+    { help: 'Router: at least the dovetail bit\'s width at the outside face (see the checks)' }),
   num('dtHalfTop', 'dovetail', 'Top half-pin (narrow side)', 5, 1, 20, 0.5),
   num('dtHalfBot', 'dovetail', 'Bottom half-pin (narrow side)', 7, 1, 25, 0.5,
     { help: 'Hides the bottom joint — should be ≥ joint height + 1 (2k + 1 for the grooves, k + 1 for the lap)' }),
+
+  num('dbDia', 'router', 'Dovetail bit Ø (at the tip)', 19.1, 6, 40, 0.1, { when: byRouter }),
+  num('dbAngle', 'router', 'Dovetail bit angle', 7, 4, 16, 0.5,
+    { unit: '°', when: byRouter, help: 'Sets the slope of the dovetails (7° ≈ 1:8.1)' }),
+  num('dbHeight', 'router', 'Dovetail bit cutting height', 22.2, 5, 50, 0.1, { when: byRouter }),
+  num('sbDia', 'router', 'Straight bit Ø', 12, 3, 30, 0.5,
+    { when: byRouter, help: 'Cuts the pins. A smaller bit allows narrower tails' }),
+  num('bushDia', 'router', 'Guide bushing Ø (outside)', 24, 8, 50, 0.1, { when: byRouter }),
+  num('routerBase', 'router', 'Router base Ø', 150, 80, 250, 5,
+    { when: byRouter, help: 'Sizes the template plates so the base is supported everywhere' }),
+  num('tplT', 'router', 'Template sheet thickness', 6, 3, 12, 0.5,
+    { when: byRouter, help: 'MDF / birch ply / acrylic — at least as thick as the bushing sticks out below the base' }),
+  num('laserKerf', 'router', 'Laser kerf', 0.2, 0, 0.6, 0.01,
+    { when: byRouter, help: 'Width of the laser\'s cut — compensated in the SVG. Measure it on a test square' }),
+  num('dtFit', 'router', 'Fit: gap per flank', 0, -0.3, 0.5, 0.05,
+    { when: byRouter, help: '+ looser, − tighter. Goes into the pin template only, so after a test joint you re-cut just that one' }),
+  num('dtProud', 'router', 'Rout deeper than t (proud)', 0.5, 0, 3, 0.1,
+    { when: byRouter, help: 'Tails and pins stand proud by this; plane them flush after the glue-up' }),
 
   {
     key: 'bottomJoint', group: 'bottom', label: 'Joint', type: 'select', def: 'grooves',
@@ -191,7 +217,8 @@ export function compute(input) {
   const y = { panelBottom: 0, wallBottom: r2, panelTop: tb, felt: tb + p.feltT, rim: H };
 
   // Dovetail layout, measured on the outside face of the pin board (tails widest there).
-  const n = p.dtTails, m = 1 / p.dtRatio, taper = t * m;
+  // Routed: the slope is the dovetail bit's angle.
+  const n = p.dtTails, m = p.dtMethod === 'router' ? Math.tan((p.dbAngle * Math.PI) / 180) : 1 / p.dtRatio, taper = t * m;
   const tailW = (h - p.dtHalfBot - p.dtHalfTop - (n - 1) * p.dtPin) / n;
   const tails = [];
   if (tailW > 0) {
@@ -199,7 +226,7 @@ export function compute(input) {
     for (let j = 0; j < n; j++) { tails.push([v, v + tailW]); v += tailW + p.dtPin; }
   }
   const dt = {
-    n, ratio: p.dtRatio, m, taper, angleDeg: (Math.atan(m) * 180) / Math.PI,
+    n, ratio: 1 / m, m, taper, angleDeg: (Math.atan(m) * 180) / Math.PI, method: p.dtMethod,
     tailW, tailBase: tailW - 2 * taper, pin: p.dtPin, pinBase: p.dtPin + 2 * taper,
     halfBot: p.dtHalfBot, halfTop: p.dtHalfTop, tails, valid: tailW > 0,
   };
@@ -267,11 +294,179 @@ export function compute(input) {
 
   const tray = trayLayout(p, { t, L, R, innerZ, hasTray, x, yFelt: y.felt, playDepth });
 
-  return {
+  const D = {
     p, t, k, r1, r2, s, joint, h, tb, H, W, L, R, pw, pl, pointBase, fieldX, innerX, innerZ, hasTray,
     stackH, playDepth, innerDepth, closedInterior: 2 * playDepth,
     barWidth: 2 * (t + p.barStrip), x, y, dt, hinge, walls, points, checkers, stacks, tray,
   };
+  D.rt = routerLayout(D);
+  return D;
+}
+
+// ---------------------------------------------------------------- router templates
+//
+// Through dovetails with a hand router, a guide bushing and two laser-cut templates (the
+// Leigh / Keller way): the wall stands end-up in the vise, the template lies on its end, the
+// router rides on the template and the bit cuts down into the end, t + proud deep.
+//   tail template: dovetail bit, straight slots — the bit's angle makes the tails' slope
+//   pin template:  straight bit, slots slanted like the tails seen from the end
+// Station frame (v, w): v along the joint from the wall's bottom edge, w through the thickness
+// (0 = outside face, t = inside face). The operator stands on the inside face's side, where the
+// template's fence is; the bit starts in the air there and exits on the outside face into a
+// sacrificial support board. Each slot is stored as C, the region the bit's (= bushing's)
+// centre may visit (convex); the hole in the template is C grown by the bushing radius.
+// Every template has two mirrored stations: L for wall ends whose bottom edge is on the
+// operator's left, R for the others.
+
+const TAB_W = 16;          // fence tabs
+const STOP_H = 24;         // stop height (along the wall)
+
+function routerLayout(D) {
+  const { p, t, h, dt } = D;
+  if (p.dtMethod !== 'router') return null;
+  const al = (p.dbAngle * Math.PI) / 180, ta = Math.tan(al), ca = Math.cos(al), sa = Math.sin(al);
+  const Rt = p.dbDia / 2, Rb = p.bushDia / 2, rs = p.sbDia / 2, T = p.tplT, f = p.dtFit;
+  const depth = t + p.dtProud;          // bit tip below the wall's end (= the template's underside)
+  const Rtop = Rt - depth * ta;         // dovetail bit radius at the wall's end
+  const { tails, taper } = dt, n = tails.length;
+  const tw = [-1, t + Rt + 1];          // tail template: bit centre from 1 mm past the outside face to clear of the inside face
+  const pw = [-(1 + rs * sa), t + rs + 1];
+  const R = {
+    valid: dt.valid, depth, setting: T + depth, Rt, Rb, rs, Rtop, T, ta, ca, stopD: t - 1,
+    offDt: Rb - Rt,                     // tail template: slot edge outside the flank (at the baseline)
+    offS: (Rb - rs) / ca,               // pin template: slot edge outside the flank, measured along v
+    pinMin: 2 * Rt - 2 * taper,         // narrowest interior pin (outside face) the dovetail bit can leave
+    tailMin: 2 * pw[1] * ta + 2 * rs / ca - 2 * f, // narrowest tail (outside face) the straight bit can clear
+    roughOK: rs <= Rtop,                // the straight bit stays inside the dovetail bit's cut
+  };
+  // What to aim for: + room for the bushing to move, and ≥ 3 mm fingers in both templates.
+  R.pinNeed = Math.max(R.pinMin + 1, (3 + 2 * Rb - 2 * rs) / ca + 2 * f - 2 * pw[0] * ta);
+  R.tailNeed = Math.max(R.tailMin, 3 + 2 * R.offDt + 2 * taper);
+  const halves = p.dtHalfBot + p.dtHalfTop;
+  R.nMax = Math.max(0, Math.floor((h - halves + R.pinNeed) / (R.tailNeed + R.pinNeed)));
+  R.hFor = (k) => halves + k * R.tailNeed + (k - 1) * R.pinNeed;
+  if (!dt.valid) return R;
+
+  const rect = (v0, v1, [w0, w1]) => [[v0, w0], [v1, w0], [v1, w1], [v0, w1]];
+  // Tail template. The edge slots run on past the wall's edge, so one pass clears the half-pin
+  // socket; 3 mm extra keeps the bushing free in its slot. Interior slots: one per pin.
+  const tailSlots = [];
+  const e0 = tails[0][0] + taper - Rt;                    // bit centre on the bottom half-pin's flank
+  tailSlots.push({ C: rect(Math.min(e0 - 3, Rtop - 1), e0, tw), guide: [1] });
+  for (let j = 0; j < n - 1; j++) {
+    const c0 = tails[j][1] - taper + Rt, c1 = tails[j + 1][0] + taper - Rt;
+    tailSlots.push({ C: rect(c0, Math.max(c0, c1), tw), guide: [0, 1], play: c1 - c0 });
+  }
+  const e1 = tails[n - 1][1] - taper + Rt;
+  tailSlots.push({ C: rect(e1, Math.max(e1 + 3, h - Rtop + 1), tw), guide: [0] });
+
+  // Pin template: one slanted slot per tail. The fit allowance f widens each socket flank.
+  const pinSlots = tails.map(([A, B]) => {
+    const cl = (w) => A + w * ta - f + rs / ca, cr = (w) => B - w * ta + f - rs / ca;
+    const wx = (B - A + 2 * f - 2 * rs / ca) / (2 * ta);  // where the two centre lines meet
+    const [w0, w1] = pw;
+    const C = wx >= w1 ? [[cl(w0), w0], [cr(w0), w0], [cr(w1), w1], [cl(w1), w1]]
+      : wx > w0 ? [[cl(w0), w0], [cr(w0), w0], [cl(wx), wx]] : [[(A + B) / 2, w0]];
+    return { C, guide: [0, 1], play: cr(w1) - cl(w1), cl, cr };
+  });
+
+  // Template material left between neighbouring slots (the fingers).
+  const fingers = (slots) => slots.slice(1).map((s, i) => polyDist(slots[i].C, s.C) - 2 * Rb);
+
+  const layout = (slots, reach, name) => {
+    const bb = (pad) => {
+      const vs = slots.flatMap((s) => s.C.map((q) => q[0])), ws = slots.flatMap((s) => s.C.map((q) => q[1]));
+      return { v0: Math.min(...vs) - pad, v1: Math.max(...vs) + pad, w0: Math.min(...ws) - pad, w1: Math.max(...ws) + pad };
+    };
+    const S = bb(Rb);                   // the holes
+    const N = bb(reach + 2);            // where the bit passes the fence → notches in the fence
+    const M = Math.max(30, p.routerBase / 2 - Rb);
+    const XL = Math.max(M - S.v0, TAB_W + 8 - N.v0);                        // station L: wall's bottom edge
+    const XR = XL + Math.max(2 * S.v1 + 10, 2 * N.v1 + TAB_W + 8);          // station R (mirrored)
+    const W = XL + XR, Yo = M - S.w0, Dp = Yo + S.w1 + M;
+    const zNotch = depth + 3, zs0 = depth + 5, Hf = zs0 + STOP_H + 8;
+    const g = 6, yFence = g + Dp + g + T;                                    // sheet layout: plate, fence, stops
+    return {
+      name, slots, reach, S, N, M, XL, XR, W, Dp, Yo, zNotch, zs0, Hf, fingers: fingers(slots),
+      tabW: TAB_W, stopH: STOP_H, tabs: [4, W / 2 - TAB_W / 2, W - 4 - TAB_W],
+      notches: [[XL + N.v0, XL + N.v1], [XR - N.v1, XR - N.v0]],
+      sheet: { g, yFence, w: W + 2 * g, h: yFence + Hf + g + STOP_H + g },
+      // station frame → plate (X right, Y towards the operator)
+      at: [(v, w) => [XL + v, Yo + w], (v, w) => [XR - v, Yo + w]],
+    };
+  };
+  R.tail = layout(tailSlots, Rt, 'tail');
+  R.pin = layout(pinSlots, rs, 'pin');
+  return R;
+}
+
+// ---------------------------------------------------------------- 2D helpers
+
+const area2 = (P) => P.reduce((a, [x, y], i) => { const [x2, y2] = P[(i + 1) % P.length]; return a + x * y2 - x2 * y; }, 0);
+
+function cleanPoly(P) {
+  const Q = [];
+  for (const q of P) { const l = Q[Q.length - 1]; if (!l || Math.hypot(q[0] - l[0], q[1] - l[1]) > 1e-9) Q.push(q); }
+  while (Q.length > 1 && Math.hypot(Q[0][0] - Q.at(-1)[0], Q[0][1] - Q.at(-1)[1]) <= 1e-9) Q.pop();
+  return Q;
+}
+
+/**
+ * Convex polygon P grown by r (edges pushed out, corners rounded, arcs sampled every `step` rad):
+ * the hole a guide bushing of radius r needs so its centre can reach every point of P.
+ */
+export function roundedHull(P, r, step = Math.PI / 60) {
+  const Q = cleanPoly(P), n = Q.length;
+  const arc = (c, a0, d, out) => {
+    const k = Math.max(1, Math.ceil(Math.abs(d) / step));
+    for (let j = 0; j <= k; j++) { const a = a0 + (d * j) / k; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+  };
+  if (n === 1) { const out = []; arc(Q[0], 0, 2 * Math.PI, out); return out.slice(0, -1); }
+  const s = area2(Q) >= 0 ? 1 : -1;
+  const nrm = Q.map((a, i) => {
+    const b = Q[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    return Math.atan2(-s * dx / len, s * dy / len);
+  });
+  const out = [];
+  Q.forEach((c, i) => {
+    const a0 = nrm[(i - 1 + n) % n];
+    let d = nrm[i] - a0;
+    if (Math.abs(d) < 1e-9) d = 0;
+    if (s > 0) { while (d < 0) d += 2 * Math.PI; } else { while (d > 0) d -= 2 * Math.PI; }
+    if (n === 2) d = s * Math.PI;
+    arc(c, a0, d, out);
+  });
+  return cleanPoly(out);
+}
+
+/** Simple polygon offset with mitred corners; d > 0 grows it (laser kerf compensation). */
+export function offsetPoly(P, d) {
+  const Q = cleanPoly(P), n = Q.length;
+  if (!d || n < 3) return Q;
+  const s = area2(Q) >= 0 ? 1 : -1;
+  const L = Q.map((a, i) => {
+    const b = Q[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    return { p: [a[0] + (d * s * dy) / len, a[1] - (d * s * dx) / len], dir: [dx, dy] };
+  });
+  return Q.map((_, i) => {
+    const A = L[(i - 1 + n) % n], B = L[i];
+    const cross = A.dir[0] * B.dir[1] - A.dir[1] * B.dir[0];
+    if (Math.abs(cross) < 1e-12) return B.p;
+    const u = ((B.p[0] - A.p[0]) * B.dir[1] - (B.p[1] - A.p[1]) * B.dir[0]) / cross;
+    return [A.p[0] + u * A.dir[0], A.p[1] + u * A.dir[1]];
+  });
+}
+
+/** Smallest distance between two convex polygons that don't overlap (points and segments allowed). */
+function polyDist(P, Q) {
+  const seg = (q, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const u = l2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(q[0] - a[0] - u * dx, q[1] - a[1] - u * dy);
+  };
+  let m = Infinity;
+  for (const [A, B] of [[P, Q], [Q, P]]) for (const q of A) for (let i = 0; i < B.length; i++) m = Math.min(m, seg(q, B[i], B[(i + 1) % B.length]));
+  return m;
 }
 
 /**
@@ -543,6 +738,14 @@ export function bom(D) {
     { item: 'Dice cups', qty: 2, notes: 'optional; too tall to store inside' },
     { item: 'Wood glue, felt adhesive (spray / contact), finish (oil / wax)', qty: 1, notes: '' },
   ];
+  if (D.rt?.tail) {
+    const s = [D.rt.tail.sheet, D.rt.pin.sheet];
+    hardware.push(
+      { item: `Template sheet ${fmt(p.tplT)} mm (MDF, birch ply or acrylic)`, qty: 2, notes: `laser-cut: tail template ${fmt(s[0].w, 0)} × ${fmt(s[0].h, 0)}, pin template ${fmt(s[1].w, 0)} × ${fmt(s[1].h, 0)} mm` },
+      { item: `Router bits: Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}° dovetail, Ø${fmt(p.sbDia)} straight; guide bushing Ø${fmt(p.bushDia)}`, qty: 1, notes: 'plus a centring pin for the bushing' },
+      { item: 'Sacrificial support board (≥ 18 mm, ≥ router base wide)', qty: 1, notes: 'clamped against the outside face while routing' },
+    );
+  }
 
   // Stock
   const waste = 1 + p.waste / 100;
@@ -601,6 +804,8 @@ export function checks(D) {
   else if (dt.tailBase <= 0) add('error', 'Tails taper to nothing before the baseline', 'Use fewer tails, a shallower slope, narrower pins or a taller wall.');
   else if (dt.tailBase < 3) add('warn', `Tails only ${fmt(dt.tailBase)} mm wide at the baseline`, 'Use fewer tails, a shallower slope, narrower pins or a taller wall.');
   else add('ok', `Dovetails: ${dt.n} tail${dt.n > 1 ? 's' : ''}, ${fmt(dt.tailW)} → ${fmt(dt.tailBase)} mm, pins ${fmt(dt.pin)} → ${fmt(dt.pinBase)} mm`);
+
+  if (D.rt) routerChecks(D, add);
 
   const cut = J.type === 'latches' ? 'step' : 'groove';
   if (p.dtHalfBot < J.zone + 1) add('warn', `Bottom half-pin smaller than the ${cut} zone`, `The ${cut} (${fmt(J.zone)} mm from the bottom edge) would cut through a tail and show on the outside. Make it ≥ ${fmt(J.zone + 1)} mm.`);
@@ -665,6 +870,40 @@ export function checks(D) {
   return out.sort((a, b) => order[a.level] - order[b.level]);
 }
 
+function routerChecks(D, add) {
+  const { p, dt, h } = D, R = D.rt;
+  const bits =`Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}° dovetail bit`;
+  const fits = R.nMax >= 1
+    ? `With h = ${fmt(h)} mm there is room for ${R.nMax} tail${R.nMax > 1 ? 's' : ''}`
+      + (dt.n > R.nMax ? `; ${dt.n} tails need h ≥ ${fmt(R.hFor(dt.n))} mm (tails ≥ ${fmt(R.tailNeed)}, pins ≥ ${fmt(R.pinNeed)} mm on the outside).` : '.')
+    : `Not even one tail fits h = ${fmt(h)} mm with these bits — smaller half-pins or a smaller straight bit.`;
+  if (p.dbHeight < R.depth) add('error', `The dovetail bit cuts only ${fmt(p.dbHeight)} mm deep`, `It has to reach t + proud = ${fmt(R.depth)} mm into the wall's end.`);
+  add('info', `The dovetail bit is up to ${fmt(2 * R.Rtop)} mm wide inside the guide bushing`,
+    `Check that the bushing's bore clears it. The bushing may stick out at most ${fmt(p.tplT)} mm (the template's thickness) below the base.`);
+  add('ok', `Router: ${bits} for the tails, Ø${fmt(p.sbDia)} straight bit for the pins, bushing Ø${fmt(p.bushDia)}`,
+    `Slope 1:${fmt(dt.ratio, 2)} from the bit. Bit tip ${fmt(R.setting)} mm below the router base for both.`);
+  if (!dt.valid) return;
+
+  const pinPlay = Math.min(...R.tail.slots.filter((s) => s.play !== undefined).map((s) => s.play));
+  const tailPlay = Math.min(...R.pin.slots.map((s) => s.play));
+  if (dt.n > 1 && pinPlay < -1e-9) {
+    add('error', `Pins too narrow for the ${bits}`,
+      `The bit is ${fmt(R.pinMin)} mm wide at the outside face of the pin board, so interior pins can't be narrower — aim for ≥ ${fmt(R.pinNeed)} mm. ${fits}`);
+  } else if (dt.n > 1 && pinPlay < 0.5) {
+    add('warn', 'Pin slots leave the bushing no room to move', `Make the pins ≥ ${fmt(R.pinMin + 1)} mm (narrow side) so the slots are a bit wider than the bushing.`);
+  }
+  if (tailPlay < -1e-9) {
+    add('error', `Tails too narrow for the Ø${fmt(p.sbDia)} mm straight bit`,
+      `Tails must be ≥ ${fmt(R.tailMin)} mm on the outside (here ${fmt(dt.tailW)}). ${dt.n > 1 ? fits : ''} A smaller straight bit allows narrower tails.`);
+  }
+  if (pinPlay < -1e-9 || tailPlay < -1e-9) return;
+  for (const [name, fg] of [['tail', R.tail.fingers], ['pin', R.pin.fingers]]) {
+    const m = Math.min(Infinity, ...fg);
+    if (m < 1.5) add('error', `The ${name} template's fingers are only ${fmt(m)} mm wide`, 'They would break. Wider tails / pins or a smaller bushing.');
+    else if (m < 3) add('warn', `The ${name} template's fingers are only ${fmt(m)} mm wide`, 'Fragile in MDF — use birch ply or acrylic, or make the tails / pins wider.');
+  }
+}
+
 // ---------------------------------------------------------------- exports
 
 export function summaryLines(D, B) {
@@ -699,11 +938,17 @@ export function jointSetup(D) {
 }
 
 export function setupLines(D) {
+  const { p } = D, R = D.rt;
+  const router = R ? [
+    ['Router — tails', `Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}° dovetail bit, bushing Ø${fmt(p.bushDia)}, tail template; bit tip ${fmt(R.setting)} mm below the base (template ${fmt(p.tplT)} + t ${fmt(D.t)} + ${fmt(p.dtProud)} proud)`],
+    ['Router — pins', `Ø${fmt(p.sbDia)} straight bit, bushing Ø${fmt(p.bushDia)}, pin template; same depth, ${fmt(R.setting)} mm`],
+  ] : [];
   return [
     ...jointSetup(D),
     ['Bottom panel thickness', `${fmt(D.tb)} mm (= r2 + ${D.joint.type === 'latches' ? 'k' : '2k'})`],
     ['Bottom panel size', `${fmt(D.L - 2 * D.r1)} × ${fmt(D.W - 2 * D.r1)} mm`],
-    ['Dovetail baseline', `${fmt(D.t)} mm, slope 1:${fmt(D.dt.ratio)} (${fmt(D.dt.angleDeg)}°)`],
+    ['Dovetail baseline', `${fmt(D.t)} mm, slope 1:${fmt(D.dt.ratio, R ? 2 : 1)} (${fmt(D.dt.angleDeg)}°)${R ? ' — from the bit' : ''}`],
+    ...router,
     ['Hinge bores', `Ø${fmt(D.hinge.dia)} × ${fmt(D.hinge.depth)} deep, centre ${fmt(D.hinge.offset)} mm from outside, at ${D.hinge.z.map((z) => fmt(z)).join(' / ')} mm`],
   ];
 }

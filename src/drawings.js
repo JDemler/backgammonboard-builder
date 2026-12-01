@@ -1,5 +1,5 @@
 // Dimensioned 2D drawings (SVG strings) generated from the model.
-import { fmt, pinPolys, tailPolys, wallProfile, panelEdge } from './model.js';
+import { fmt, pinPolys, tailPolys, wallProfile, panelEdge, roundedHull, offsetPoly } from './model.js';
 
 let uid = 0;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -249,6 +249,141 @@ export function feltTemplate(D) {
 <g fill="none" stroke="#ff0000" stroke-width="0.1">
   <rect x="0" y="0" width="${f(fieldX)}" height="${f(innerZ)}"/>
 ${tris.join('\n')}
+</g>
+</svg>
+`;
+}
+
+// ---------------------------------------------------------------- router templates
+
+const rectVW = (v0, v1, w0, w1) => [[v0, w0], [v1, w0], [v1, w1], [v0, w1]];
+
+/** Slot edges that guide the bushing, measured along the outside face (w = 0) from the wall's bottom edge. */
+function guideEdges(D, tp) {
+  const R = D.rt, out = [];
+  for (const s of tp.slots) {
+    if (tp.name === 'pin') { out.push(s.cl(0) - R.Rb / R.ca, s.cr(0) + R.Rb / R.ca); continue; }
+    const vs = s.C.map((q) => q[0]);
+    if (s.guide.includes(0)) out.push(Math.min(...vs) - R.Rb);
+    if (s.guide.includes(1)) out.push(Math.max(...vs) + R.Rb);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** Top view of one station of a router template, over the wall's end as it looks once routed. */
+export function routerDrawing(D, which) {
+  const R = D.rt, tp = R[which], p = D.p, { t, h, dt } = D;
+  const tail = which === 'tail', T = p.tplT;
+  const v0 = Math.min(tp.S.v0, -T) - 3, v1 = tp.S.v1 + 3, w0 = tp.S.w0 - 2, w1 = Math.max(tp.S.w1, t + T) + 2;
+  const nEdges = guideEdges(D, tp).length;
+  const S = new Sheet({ x0: v0, x1: v1, y0: -w1, y1: -w0, width: 460, pad: [32 + 14 * nEdges, 64, 34, 64] });
+  const P = (pts, cls) => S.path(pts.map(([v, w]) => [v, -w]), cls);
+
+  if (tail) {
+    P(rectVW(0, h, 0, t), 'd-cut');
+    for (const [a, b] of dt.tails) P(rectVW(a, b, 0, t), 'd-endgrain');
+  } else {
+    P(rectVW(0, h, 0, t), 'd-endgrain');
+    for (const [a, b] of dt.tails) P([[a, 0], [b, 0], [b - dt.taper, t], [a + dt.taper, t]], 'd-cut');
+  }
+  P(rectVW(v0 + 1, v1 - 1, t, t + T), 'd-jig');            // fence (under the plate)
+  P(rectVW(-T, 0, t - R.stopD, t), 'd-jig');                // stop
+  for (const s of tp.slots) P(roundedHull(s.C, R.Rb), 'd-slot');
+
+  // bushing and bit at the far end of the first slot, against its guiding edge
+  const s0 = tp.slots[0];
+  const c = tail ? s0.C[1] : s0.C[0];
+  S.circle(c[0], -c[1], R.Rb, 'd-bush');
+  S.circle(c[0], -c[1], tail ? R.Rt : R.rs, 'd-bit');
+
+  // guiding edges measured from the stop (= the wall's bottom edge), at the outside face
+  const off = -((0 - tp.S.w0) * S.s + 10);
+  guideEdges(D, tp).forEach((e, i) => S.dimH(0, e, 0, fmt(e), off - 14 * i));
+  S.dimV(0, -t, v1 - 2, `t ${fmt(t)}`, 10);
+  S.text(h / 2, -w1, 'inside face → fence, router comes in from here', { cls: 'd-cap', dy: 22 });
+  S.leader(-T / 2, -(t - R.stopD / 2), -18, 26, 'stop');
+  S.leader(v0 + 3, -(t + T / 2), -6, 22, 'fence');
+
+  const fp = tp.fingers.length ? ` Fingers ${tp.fingers.map((x) => fmt(x)).join(' / ')} mm.` : '';
+  const title = tail
+    ? `Tail template — Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}° dovetail bit, bushing Ø${fmt(p.bushDia)} (station L)`
+    : `Pin template — Ø${fmt(p.sbDia)} straight bit, bushing Ø${fmt(p.bushDia)} (station L)`;
+  const note = tail
+    ? `Straight slots; the bit's ${fmt(p.dbAngle)}° makes the slope. Slot edges sit (bushing − bit) / 2 = ${fmt(R.offDt, 2)} mm outside the flanks at the baseline. `
+      + `Pushes from the air in front of the inside face to 1 mm past the outside face. Dimensions: guiding slot edges from the stop (= the wall's bottom edge).${fp}`
+    : `Slanted slots, ${fmt(p.dbAngle)}° like the tails. Slot edges sit (bushing − bit) / 2 = ${fmt((R.Rb - R.rs), 2)} mm outside the flanks`
+      + `${p.dtFit ? `, plus the fit allowance ${fmt(p.dtFit, 2)} mm` : ''}. Dimensions: slot edges where they cross the outside face, from the stop.${fp}`;
+  return S.svg(title, `${note} Bit tip ${fmt(R.setting)} mm below the router base. Plate ${fmt(tp.W, 0)} × ${fmt(tp.Dp, 0)} mm; station R is the mirror image.`);
+}
+
+/**
+ * 1:1 laser file (mm) for one router template: plate with both stations, fence, two stops.
+ * Red = cut (kerf-compensated), blue = engrave. Assembly: the fence's tabs go into the plate,
+ * pressed against the slots' edges nearer the wall; the stops' tabs into the fence likewise.
+ */
+export function routerTemplateSVG(D, which) {
+  const R = D.rt, tp = R[which], p = D.p, { t, h } = D;
+  const T = p.tplT, k2 = p.laserKerf / 2, { g, yFence } = tp.sheet;
+  const n3 = (x) => +x.toFixed(3);
+  const path = (pts, dx = 0, dy = 0) => `  <path d="${pts.map(([x, y], i) => `${i ? 'L' : 'M'}${n3(x + dx)},${n3(y + dy)}`).join('')}Z"/>`;
+  const rectXY = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const text = (x, y, s, size = 3.2, anchor = 'start') =>
+    `  <text x="${n3(x)}" y="${n3(y)}" font-size="${size}" text-anchor="${anchor}">${esc(s)}</text>`;
+  const cut = [], eng = [];
+  const tail = which === 'tail';
+
+  // Plate: outline, bushing slots (both stations), tab slots for the fence.
+  cut.push(path(offsetPoly(rectXY(0, 0, tp.W, tp.Dp), k2), g, g));
+  tp.at.forEach((at) => {
+    for (const s of tp.slots) cut.push(path(roundedHull(s.C.map(([v, w]) => at(v, w)), R.Rb - k2), g, g));
+    eng.push(path([at(0, 0), at(h, 0), at(h, t), at(0, t)], g, g));                         // the wall's end
+    eng.push(path([at(-T, t - R.stopD), at(0, t - R.stopD), at(0, t), at(-T, t)], g, g));   // the stop below
+  });
+  const yRef = tp.Yo + t;   // fence face = the wall's inside face
+  for (const x of tp.tabs) cut.push(path(offsetPoly(rectXY(x - 0.15, yRef, x + tp.tabW + 0.15, yRef + T + 0.3), -k2), g, g));
+
+  const head = tail
+    ? `TAIL TEMPLATE  ·  dovetail bit Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}°  ·  guide bushing Ø${fmt(p.bushDia)}`
+    : `PIN TEMPLATE  ·  straight bit Ø${fmt(p.sbDia)}  ·  guide bushing Ø${fmt(p.bushDia)}${p.dtFit ? `  ·  fit ${p.dtFit > 0 ? '+' : ''}${fmt(p.dtFit, 2)}` : ''}`;
+  eng.push(text(g + 8, g + 10, head, 4.2));
+  eng.push(text(g + 8, g + 16, `Bit tip ${fmt(R.setting)} mm below the router base (template ${fmt(T)} + wall ${fmt(t)} + ${fmt(p.dtProud)} proud)`));
+  eng.push(text(g + 8, g + 21, 'Wall end-up: inside face against the fence, outside face against a support board'));
+  if (tail) eng.push(text(g + 8, g + 26, 'Dovetail bit cannot plunge: start in the air on the fence side, push through, pull back'));
+  const yLbl = g + tp.Dp - 18;
+  eng.push(text(g + tp.XL + h / 2, yLbl, 'L', 9, 'middle'), text(g + tp.XL + h / 2, yLbl + 6, 'bottom edge left', 3.2, 'middle'));
+  eng.push(text(g + tp.XR - h / 2, yLbl, 'R', 9, 'middle'), text(g + tp.XR - h / 2, yLbl + 6, 'bottom edge right', 3.2, 'middle'));
+
+  // Fence, seen from the operator: tabs up into the plate, a notch where the bit passes each station,
+  // slots for the two stops below the notches.
+  const ft = -(T - 0.3);
+  const feats = [...tp.tabs.map((x) => [x, x + tp.tabW, ft]), ...tp.notches.map(([a, b]) => [a, b, tp.zNotch])].sort((a, b) => a[0] - b[0]);
+  const fence = [[0, 0]];
+  for (const [a, b, z] of feats) fence.push([a, 0], [a, z], [b, z], [b, 0]);
+  fence.push([tp.W, 0], [tp.W, tp.Hf], [0, tp.Hf]);
+  cut.push(path(offsetPoly(fence, k2), g, yFence));
+  const zt = [tp.zs0 + 4, tp.zs0 + tp.stopH - 4];
+  cut.push(path(offsetPoly(rectXY(tp.XL - T - 0.3, zt[0], tp.XL, zt[1]), -k2), g, yFence));
+  cut.push(path(offsetPoly(rectXY(tp.XR, zt[0], tp.XR + T + 0.3, zt[1]), -k2), g, yFence));
+  eng.push(text(g + tp.W / 2, yFence + tp.Hf - 4, `${tail ? 'TAIL' : 'PIN'} TEMPLATE · FENCE`, 3.2, 'middle'));
+
+  // Stops: body against the wall's bottom edge, tab through the fence.
+  const sd = R.stopD, tl = T - 0.3, sh = tp.stopH;
+  const stop = [[0, 0], [sd, 0], [sd, 4], [sd + tl, 4], [sd + tl, sh - 4], [sd, sh - 4], [sd, sh], [0, sh]];
+  const yStop = yFence + tp.Hf + g;
+  for (let i = 0; i < 2; i++) cut.push(path(offsetPoly(stop, k2), g + i * (sd + T + g), yStop));
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Backgammon board, ${tail ? 'tail' : 'pin'} router template, 1:1, mm. Red: cut (kerf ${fmt(p.laserKerf, 2)} mm compensated), blue: engrave.
+     Fence tabs into the plate, pressed towards the wall side; stop tabs into the fence, pressed towards the wall's edge. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="${n3(tp.sheet.w)}mm" height="${n3(tp.sheet.h)}mm" viewBox="0 0 ${n3(tp.sheet.w)} ${n3(tp.sheet.h)}">
+<g fill="none" stroke="#ff0000" stroke-width="0.1">
+${cut.join('\n')}
+</g>
+<g fill="none" stroke="#0000ff" stroke-width="0.1">
+${eng.filter((e) => e.includes('<path')).join('\n')}
+</g>
+<g fill="#0000ff" font-family="Arial, Helvetica, sans-serif">
+${eng.filter((e) => e.includes('<text')).join('\n')}
 </g>
 </svg>
 `;

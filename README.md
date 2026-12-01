@@ -24,7 +24,7 @@ and build steps still work.
 |---|---|
 | `src/model.js` | **All the logic.** Parameters, derived dimensions, dovetail layout, BOM, checks, Markdown/CSV export. Pure JS, no DOM: `node -e "import('./src/model.js').then(m => console.log(m.compute({})))"` |
 | `src/viewer.js` | three.js scene: walls with real dovetails and the bottom joint (grooves or stepped lap), bottom panel with its edge profile, felt, points, hinges, checkers; lid animation, exploded view and section cut |
-| `src/drawings.js` | Dimensioned SVG drawings: wall/bottom joint detail, dovetail layout, closed section, top view |
+| `src/drawings.js` | Dimensioned SVG drawings: wall/bottom joint detail, dovetail layout, router templates, closed section, top view; 1:1 laser files (felt, router templates) |
 | `src/app.js` | Parameter form, tabs, persistence, export buttons |
 
 Parameters are saved in `localStorage` and in the URL hash (only values that differ from the
@@ -67,7 +67,39 @@ The doubling cube sits in the middle bay of the right half, the two pairs of dic
     of its short ends (optionally screwed through slots along the long sides).
 - **Dovetails:** laid out on the outside face from the bottom edge: bottom half-pin, tails and pins,
   top half-pin. The bottom half-pin must be ≥ the joint height + 1 (2k + 1 for the grooves, k + 1 for
-  the lap) so the through-cut runs out inside it.
+  the lap) so the through-cut runs out inside it. Cut by router (default) the slope is the dovetail
+  bit's angle; by hand it is free.
+
+## Router templates (laser cutter)
+
+Setting *Dovetails → Cut with: router + laser-cut templates* (group *Router templates*). Through
+dovetails the Leigh / Keller way, with a hand router and a guide bushing:
+
+- The wall stands **end-up** in the vise. The template lies on its end; the router rides on the
+  template and the bit cuts down t + proud into the end.
+- **Tail template:** dovetail bit, straight slots: the bit's angle makes the slope. Slot edges sit
+  (bushing − bit tip) / 2 outside the flanks at the baseline.
+- **Pin template:** straight bit, slots slanted like the tails seen from the end. Slot edges sit
+  (bushing − bit) / 2 outside the flanks (measured square to them), plus the fit allowance. Fit
+  only goes into this template, so after a test joint you re-cut just this one.
+- Each slot is modelled as the region the bit's centre may visit; the hole is that region grown by
+  the bushing radius (`roundedHull` in `model.js`), so the bushing can never take the bit past a
+  flank. Each slot runs from the air in front of the inside face to 1 mm past the outside face.
+- Every plate has two mirrored **stations**: L for wall ends whose bottom edge is on your left
+  (standing at the inside face), R for the others; the layout is measured from the bottom edge.
+- **Registration:** a fence glued under the plate (tabs in slots) bears on the inside face; a stop
+  glued into the fence bears on the wall's bottom edge, below the bit's reach. The fence has a notch
+  where the bit passes. A sacrificial support board on the outside face carries the plate and
+  backs the exit, so the outside face doesn't tear out.
+- **Laser file** (Drawings → Tail / Pin template): 1:1 in mm, red = cut, blue = engrave; plate,
+  fence and two stops per template. Holes shrink and outlines grow by half the kerf.
+  Without the browser: `node tools/export-laser.mjs [backgammon-params.json | '<link>'] [--out DIR]`
+  writes both templates and the felt template (default `laser/`); it refuses while the checks
+  report errors.
+- **Limits** (checks): a dovetail bit leaves interior pins at least as wide as the bit is at the pin
+  board's outside face (Ø19.1 × 7°, t = 14 → 15.7 mm), and the straight bit must fit the tail sockets.
+  On a low wall that leaves room for one tail; the checks say how many fit and what wall height more
+  tails need. The plates are sized so the whole router base is supported (*Router base Ø*).
 - **Bar:** the two hinge walls plus an optional strip glued inside each one; the strip also gives
   the hinge bores more wood.
 
@@ -77,3 +109,6 @@ The doubling cube sits in the middle bay of the right half, the two pairs of dic
   for a Ø10 mm 180° cylinder hinge. Enter the values from your hinge's datasheet.
 - **Checker thickness** — measure your set; it drives the box depth.
 - **Saw kerf** — measure your blade; it drives the bottom joint.
+- **Router bits, bushing, laser kerf** — measure the dovetail bit's tip Ø, the bushing's outside Ø
+  (and that its bore clears the bit), and the laser's kerf on a test square. Rout a test corner in
+  offcuts before the real walls.

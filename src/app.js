@@ -4,7 +4,9 @@ import {
   GROUPS, PARAMS, defaults, sanitize, compute, bom, checks, fmt,
   toMarkdown, toCSV, summaryLines, setupLines,
 } from './model.js';
-import { jointDetail, dovetailDrawing, sectionDrawing, topDrawing, feltTemplate } from './drawings.js';
+import {
+  jointDetail, dovetailDrawing, sectionDrawing, topDrawing, feltTemplate, routerDrawing, routerTemplateSVG,
+} from './drawings.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -100,6 +102,7 @@ function syncVisibility() {
     const row = d.when && $(`.prow[data-key="${d.key}"]`);
     if (row) row.hidden = !d.when(params);
   }
+  for (const det of $$('#params details')) det.hidden = $$('.prow', det).every((r) => r.hidden);
 }
 
 function set(key, value) {
@@ -145,7 +148,7 @@ function renderSummary(D, B, C) {
     <section class="card"><h3>Checks</h3><ul class="checks">${C.map((c) => `<li class="${c.level}"><span class="ic">${ICON[c.level]}</span>
       <div><b>${esc(c.title)}</b>${c.detail ? `<br><small>${esc(c.detail)}</small>` : ''}</div></li>`).join('')}</ul></section>
     <section class="card"><h3>Key dimensions <small class="muted">mm</small></h3>${kvTable(summaryLines(D, B))}</section>
-    <section class="card"><h3>Saw &amp; drill setup</h3>${kvTable(setupLines(D))}</section>
+    <section class="card"><h3>Saw, ${D.rt ? 'router &amp; ' : ''}drill setup</h3>${kvTable(setupLines(D))}</section>
     <section class="card muted-card"><h3>How the depth is derived</h3>
       <p>Stack: ${p.stackCount} × ${fmt(p.checkerT)} + ${fmt(p.stackClear)} clearance = ${fmt(D.stackH)} mm,
       ${p.stackMode === 'closed' ? 'shared by both halves when closed' : 'in each half'} → felt to rim ${fmt(D.playDepth)} mm.
@@ -181,9 +184,15 @@ function renderBom(D, B) {
 }
 
 function renderDrawings(D) {
-  const bar = `<div class="dl-bar"><button id="btnFelt">Felt template (SVG, 1:1)</button>
+  let bar = `<div class="dl-bar"><button id="btnFelt">Felt template (SVG, 1:1)</button>
     <span>${fmt(D.fieldX)} × ${fmt(D.innerZ)} mm, cut 2 — for a laser cutter or to print as a knife template</span></div>`;
-  $('#tab-drawings').innerHTML = bar + topDrawing(D) + jointDetail(D) + dovetailDrawing(D) + sectionDrawing(D);
+  let router = '';
+  if (D.rt?.tail) {
+    bar += `<div class="dl-bar"><button id="btnTplTail">Tail template (SVG)</button><button id="btnTplPin">Pin template (SVG)</button>
+      <span>router templates, 1:1 in mm, ${fmt(D.p.tplT)} mm sheet — red cut, blue engrave</span></div>`;
+    router = routerDrawing(D, 'tail') + routerDrawing(D, 'pin');
+  }
+  $('#tab-drawings').innerHTML = bar + topDrawing(D) + jointDetail(D) + dovetailDrawing(D) + router + sectionDrawing(D);
 }
 
 /** Build steps for the wall ↔ bottom joint: saw steps (the last one goes after the dovetails) and glue-up steps. */
@@ -228,6 +237,31 @@ function jointSteps(D) {
   };
 }
 
+/** Build steps for routing the dovetails with the laser-cut templates. */
+function routerSteps(D, tailsOn, chain) {
+  const { p, t } = D, R = D.rt;
+  if (!R.tail) return [['Cut the dovetails', 'The dovetail layout does not fit the wall — see the checks.']];
+  return [
+    ['Make the router templates', `Drawings → Tail template / Pin template (SVG, 1:1 in mm). Laser-cut both from ${fmt(p.tplT)} mm MDF or birch ply: red = cut, blue = engrave. `
+      + `The kerf (${fmt(p.laserKerf, 2)} mm) is already compensated — check it on a 20 mm test square first. `
+      + "Glue the fence's tabs into the plate, square, with the fence pressed towards the wall side of its slots (that edge is the reference). "
+      + "Glue the two stops into the fence the same way, pressed towards the wall's edge. Sand the tabs flush with the top of the plate."],
+    ['Set up for routing', 'Clamp a wall end-up in the vise: inside face against the fence, bottom edge against a stop — station L if the bottom edge is on your left, R if it is on your right. '
+      + "Against the outside face clamp a sacrificial support board (≥ 18 mm thick, as wide as the router base), its top flush with the wall's end: the template rests on both, and the bit exits into it, so the outside face does not tear out. "
+      + `Keep the vise jaws ≥ ${fmt(R.depth + 5)} mm below the wall's end — the bit reaches ${fmt(R.depth)} mm down and swings out in front of the fence. `
+      + 'Centre the bushing with a centring pin and keep the router turned the same way for every cut.'],
+    ['Test joint first', `Rout one corner in offcuts of the wall stock (same ${fmt(t)} mm thickness and width). `
+      + 'Too tight or too loose → change "Fit: gap per flank" and re-cut only the pin template.'],
+    ['Rout the tails', `${tailsOn}. Tail template, Ø${fmt(p.dbDia)} × ${fmt(p.dbAngle)}° dovetail bit, tip ${fmt(R.setting)} mm below the base. `
+      + 'A dovetail bit cannot plunge: set the router on the template with the bit in the air in front of the inside face, switch on, push straight through to the end of the slot and pull back the same way. '
+      + 'Keep the bushing against the slot edge towards the tail; in wide slots run along both edges. '
+      + (R.roughOK ? `In hard wood, hog out first with the Ø${fmt(p.sbDia)} straight bit through the same template — it stays inside the dovetail cut. ` : '')
+      + `Layout from the bottom edge (outside face): ${chain} mm, slope 1:${fmt(D.dt.ratio, 2)}.`],
+    ['Rout the pins', `Pin template, Ø${fmt(p.sbDia)} straight bit, same depth (${fmt(R.setting)} mm). Same set-up; run the bushing along both slanted edges and clear the middle. `
+      + `Tails and pins stand ${fmt(p.dtProud)} mm proud — plane them flush after the glue-up.`],
+  ];
+}
+
 function renderNotes(D) {
   const { p, t, r1, h, tb, dt } = D;
   const J = jointSteps(D);
@@ -237,7 +271,8 @@ function renderNotes(D) {
   const steps = [
     ['Mill the stock', `Walls ${fmt(t)} × ${fmt(h)} mm. For each half rip one board ≥ ${fmt(run, 0)} mm long and cut the walls in sequence (front → end → hinge → end) so the grain runs around the corners. Bottoms from the same wood, ${fmt(tb)} × ${fmt(D.L - 2 * r1)} × ${fmt(D.W - 2 * r1)} mm, grain along the long side — quartersawn if you can, and pick nice boards: the bottom shows through the points.`],
     ...J.saw.slice(0, -1),
-    ['Cut the dovetails', `${tailsOn}. Baseline ${fmt(t)} mm, slope 1:${fmt(dt.ratio)}. Layout from the bottom edge, outside face: ${chain} mm. The bottom half-pin hides the ${J.cut}.`],
+    ...(D.rt ? routerSteps(D, tailsOn, chain)
+      : [['Cut the dovetails', `${tailsOn}. Baseline ${fmt(t)} mm, slope 1:${fmt(dt.ratio)}. Layout from the bottom edge, outside face: ${chain} mm. The bottom half-pin hides the ${J.cut}.`]]),
     J.saw.at(-1),
     p.barStrip > 0 ? ['Bar strip', `Glue the ${fmt(p.barStrip)} × ${fmt(D.innerDepth)} × ${fmt(D.innerZ)} mm strip to the hinge wall only — not to the bottom panel, which must stay free.`] : null,
     D.hasTray ? ['Bear-off tray', `Fit the ${fmt(p.dividerT)} mm divider between the end walls (glue to the end walls only, not to the bottom).`
@@ -302,6 +337,8 @@ function wireUi() {
   $('#btnLink').addEventListener('click', () => copy(location.href, 'Link with all parameters copied'));
   $('#tab-drawings').addEventListener('click', (e) => {
     if (e.target.id === 'btnFelt') download('backgammon-felt-template.svg', feltTemplate(current.D), 'image/svg+xml');
+    if (e.target.id === 'btnTplTail') download('backgammon-router-template-tails.svg', routerTemplateSVG(current.D, 'tail'), 'image/svg+xml');
+    if (e.target.id === 'btnTplPin') download('backgammon-router-template-pins.svg', routerTemplateSVG(current.D, 'pin'), 'image/svg+xml');
   });
   $('#btnReset').addEventListener('click', () => {
     if (!confirm('Reset all parameters to the defaults?')) return;
