@@ -1,5 +1,5 @@
 // Dimensioned 2D drawings (SVG strings) generated from the model.
-import { fmt, pinPolys, tailPolys, wallProfile, panelEdge, roundedHull, offsetPoly } from './model.js';
+import { fmt, pinPolys, tailPolys, wallProfile, roundedHull, offsetPoly } from './model.js';
 
 let uid = 0;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -71,58 +71,38 @@ class Sheet {
   }
 }
 
-/** Wall ↔ bottom joint, cross-section, large scale. */
+/** Wall ↔ bottom joint, cross-section, large scale: the bottom floating in its routed groove. */
 export function jointDetail(D) {
-  const { t, k, r1, r2, s, tb } = D, J = D.joint;
-  const felt = D.p.feltT;
-  const xR = t + 12, yTop = tb + felt + 8;
-  const rows = J.type === 'latches' ? 3 : 2;                 // dimension rows below the table
+  const { t, tb } = D, J = D.joint;
+  const felt = D.p.feltT, yP = J.gu + tb;
+  const xR = t + 14, yTop = J.zone + 10;
   const mmPerPx = (xR + 8) / (460 - 70 - 44);
-  const S = new Sheet({ x0: -7, x1: xR + 1, y0: -(rows * 20 + 16) * mmPerPx, y1: yTop, width: 460, pad: [34, 70, 14, 44] });
+  const S = new Sheet({ x0: -7, x1: xR + 1, y0: -(2 * 20 + 16) * mmPerPx, y1: yTop, width: 460, pad: [34, 70, 14, 44] });
 
-  S.path(wallProfile(D, [[t, yTop - r2], [0, yTop - r2]]).map(([w, v]) => [w, v + r2]), 'd-wood');
-  S.path(panelEdge(D, xR), 'd-panel');
-  S.rect(t, tb, xR, tb + felt, 'd-felt');
+  S.path(wallProfile(D, [[t, yTop], [0, yTop]]), 'd-wood');
+  S.rect(J.inset, J.gu, xR, yP, 'd-panel');
+  S.rect(J.inset, yP, xR, J.zone, 'd-felt');
   S.line(-1.5, yTop, t + 1.5, yTop, 'd-break');
-  S.line(xR, -1, xR, tb + felt + 1, 'd-break');
-  S.line(-6, 0, xR, 0, 'd-ground');
+  S.line(xR, J.gu - 1, xR, J.zone + 1, 'd-break');
+  S.line(-6, 0, t + 6, 0, 'd-ground');
 
-  const deepest = Math.max(...J.panel.map((b) => b[2]));
-  S.text(t / 2, (yTop + tb + felt) / 2, 'wall', { cls: 'd-lbl', dy: 4 });
-  S.text((Math.max(deepest, t) + xR) / 2, tb / 2, 'bottom', { cls: 'd-lbl', dy: 4 });
-  S.text((t + xR) / 2, tb + felt / 2, 'felt', { cls: 'd-lbl d-lbl-light', dy: 4 });
+  S.text(t / 2, (yTop + J.zone) / 2, 'wall', { cls: 'd-lbl', dy: 4 });
+  S.text((t + xR) / 2, (J.gu + yP) / 2, 'bottom', { cls: 'd-lbl', dy: 4 });
+  if (felt >= 1.5) S.text((t + xR) / 2, yP + felt / 2, 'felt', { cls: 'd-lbl d-lbl-light', dy: 4 });
 
   S.dimH(0, t, yTop, `t ${fmt(t)}`, -16);
-  S.dimH(0, r1, 0, `r1 ${fmt(r1)}`, 18);
-  S.dimV(0, r2, 0, `r2 ${fmt(r2)}`, -16);
-  S.dimV(r2, r2 + k, 0, `k ${fmt(k)}`, -16);
-  S.dimV(tb, tb + felt, xR, `felt ${fmt(felt)}`, 14);
+  S.dimV(0, J.gu, 0, `${fmt(J.gu)}`, -16);
+  S.dimV(J.gu, J.zone, 0, `groove ${fmt(J.gw)}`, -16);
+  S.dimV(J.gu, yP, xR, `bottom ${fmt(tb)}`, 14);
+  S.dimV(yP, J.zone, xR, `felt ${fmt(felt)}`, 14);
+  S.dimH(t - J.gd, t, 0, `depth ${fmt(J.gd)}`, 18);
+  S.dimH(J.inset, t, 0, `in groove ${fmt(J.engage)}`, 38);
+  if (J.s > 0) S.leader(J.inset - J.s / 2, J.gu + tb / 2, -30, -44, `s ${fmt(J.s)}`);
 
-  let title, note;
-  if (J.type === 'latches') {
-    S.dimV(0, tb, xR, `${fmt(tb)} = r2 + k`, 14);
-    S.dimH(r1, r1 + J.a, 0, `wall latch ${fmt(J.a)}`, 38);
-    S.dimH(t - J.b, t, 0, `bottom latch ${fmt(J.b)}`, 58);
-    if (s > 0) S.leader(r1 + J.a + s / 2, r2 + k / 2, -26, -38, `s ${fmt(s)}`);
-    const one = Math.abs(J.a - J.b) < 1e-9;
-    title = 'Detail — wall / bottom joint: stepped lap (section, any wall)';
-    note = `Sacrificial fence touching the blade, so each pass cuts exactly k = ${fmt(k)} mm. `
-      + (one ? `One blade height for walls and bottom: ${fmt(J.gWall)} mm (latch + s). `
-        : `Walls: blade ${fmt(J.gWall)} mm (bottom latch + s). Bottom: blade ${fmt(J.gPanel)} mm (wall latch + s). `)
-      + `Wall latch + s + bottom latch = t − r1. The walls sit on the bottom's ${fmt(r2)} mm lip; nothing hooks, so the bottom is glued in.`;
-  } else {
-    S.dimV(r2 + k, r2 + 2 * k, 0, `k ${fmt(k)}`, -16);
-    S.dimV(0, tb, xR, `${fmt(tb)} = r2 + 2k`, 14);
-    S.dimH(r1, r1 + J.gPanel, 0, `g ${fmt(J.gPanel)} = blade height`, 38);
-    if (s > 0) {
-      S.leader(r1 - s / 2, r2 + 1.5 * k, -26, -38, `s ${fmt(s)}`);
-      S.leader(t + s / 2, r2 + 0.5 * k, 34, 22, `s ${fmt(s)}`);
-    }
-    title = 'Detail — wall / bottom joint: interlocking grooves (section, any wall)';
-    note = `One table-saw setup cuts both grooves: fence ${fmt(k)} mm from the blade, blade ${fmt(J.gWall)} mm high. `
-      + 'Walls: inside face down, bottom edge on the fence. Bottom: on edge, top face against the fence, all four edges.';
-  }
-  return S.svg(title, note);
+  return S.svg('Detail — felted bottom in its routed groove (section, any wall)',
+    `Router table: Ø${fmt(J.gw)} straight bit ${fmt(J.gd)} mm high, fence ${fmt(J.gu)} mm from the bit; wall inside face down, bottom edge on the fence. `
+    + `The felt is glued onto the bottom (${fmt(D.panel.l)} × ${fmt(D.panel.w)} × ${fmt(tb)}) edge to edge first; together they go into the groove. `
+    + `Not glued — the bottom floats, ${fmt(J.s)} mm free on each side.`);
 }
 
 /** Dovetail layout: tail board outside face + pin board end grain. */
@@ -141,7 +121,7 @@ export function dovetailDrawing(D) {
   S.text(tailLen, h, 'tail board — outside face', { anchor: 'end', dy: -26, cls: 'd-cap' });
 
   for (const poly of pinPolys(D)) S.path(poly.map(([w, v]) => [pinX0 + w, v]), 'd-endgrain');
-  for (const [v0, v1, wm] of J.wall) if (wm < t - 1e-9) S.rect(pinX0 + Math.max(0, wm), v0, pinX0 + t, v1, 'd-cut');
+  for (const [v0, v1, wm] of J.wall) if (wm < t - 1e-9) S.rect(pinX0 + Math.max(0, wm), v0, pinX0 + t, v1, 'd-hidden');
   S.text(pinX0 + t / 2, h, 'pin board — end', { dy: -26, cls: 'd-cap' });
   S.text(pinX0, 0, 'out', { dy: 13, cls: 'd-dt' });
   S.text(pinX0 + t, 0, 'in', { dy: 13, cls: 'd-dt' });
@@ -154,36 +134,33 @@ export function dovetailDrawing(D) {
   return S.svg(`Dovetails — ${dt.n} tail${dt.n > 1 ? 's' : ''}, 1:${fmt(dt.ratio)} (${fmt(dt.angleDeg)}°)`,
     `Measured on the outside face (left chain). Tails ${fmt(dt.tailW)} → ${fmt(dt.tailBase)} mm, pins ${fmt(dt.pin)} → ${fmt(dt.pinBase)} mm, `
     + `taper ${fmt(dt.taper, 2)} mm per side. Baseline = wall thickness ${fmt(t)} mm. `
-    + `The bottom ${J.cuts[0].name} (dashed) runs out inside the bottom half-pin; in the pin board it shows on the outside `
-    + `as a ${J.cuts.map((c) => `${fmt(c.h)} × ${fmt(c.depth)}`).join(' + ')} mm notch — stop it ${fmt(Math.max(0, J.stop))} mm short or plug it.`);
+    + `The bottom groove (dashed) runs out in the tail board's half-pin socket; in the pin board it is stopped `
+    + `${fmt(J.stop)} mm before the end, so it stays hidden inside the bottom half-pin.`);
 }
 
 /** Cross-section through the closed box (across X, at mid length). */
 export function sectionDrawing(D) {
-  const { W, H, t, r2, tb, p } = D;
+  const { W, H, t, p } = D, J = D.joint, yF = D.y.felt;
   const S = new Sheet({ x0: 0, x1: W, y0: 0, y1: 2 * H, width: 460, pad: [16, 92, 34, 16] });
   const tray = (flip) => {
     const Y = (y) => (flip ? 2 * H - y : y);
     const P = (pts, cls) => S.path(pts.map(([x, y]) => [x, Y(y)]), cls);
+    const box = (x0, x1, y0, y1, cls) => P([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], cls);
     const prof = wallProfile(D);
-    const wall = (x0, d) => P(prof.map(([w, v]) => [x0 + d * w, r2 + v]), 'd-wood');
+    const wall = (x0, d) => P(prof.map(([w, v]) => [x0 + d * w, v]), 'd-wood');
     wall(0, 1);
     wall(W, -1);
-    const edge = panelEdge(D, W / 2).slice(1, -1); // left edge, bottom → top
-    P([...edge.map(([x, y]) => [W - x, y]), ...edge.reverse()], 'd-panel');
-    P([[D.x.field0, tb], [D.x.field1, tb], [D.x.field1, tb + p.feltT], [D.x.field0, tb + p.feltT]], 'd-felt');
-    if (D.hasTray) {
-      P([[D.x.div1, tb], [D.x.tray1, tb], [D.x.tray1, tb + p.feltT], [D.x.div1, tb + p.feltT]], 'd-felt');
-      P([[D.x.div0, tb], [D.x.div1, tb], [D.x.div1, H], [D.x.div0, H]], 'd-wood');
-    }
-    if (p.barStrip > 0) P([[t, tb], [t + p.barStrip, tb], [t + p.barStrip, H], [t, H]], 'd-wood');
+    box(D.panel.x0, D.panel.x1, J.gu, D.y.panelTop, 'd-panel');
+    box(D.panel.x0, D.panel.x1, D.y.panelTop, yF, 'd-felt');
+    if (D.hasTray) box(D.x.div0, D.x.div1, yF, H, 'd-wood');
+    if (p.barStrip > 0) box(t, t + p.barStrip, yF, H, 'd-wood');
     const e = p.hingeOffset, hd = p.hingeDia / 2;
-    P([[e - hd, H - p.hingeDepth], [e + hd, H - p.hingeDepth], [e + hd, H], [e - hd, H]], 'd-brass');
+    box(e - hd, e + hd, H - p.hingeDepth, H, 'd-brass');
   };
   tray(false);
   tray(true);
 
-  const cx = D.x.field0 + D.fieldX * 0.62, yF = D.y.felt;
+  const cx = D.x.field0 + D.fieldX * 0.62;
   for (let i = 0; i < p.stackCount; i++) S.rect(cx - D.R, yF + i * p.checkerT, cx + D.R, yF + (i + 1) * p.checkerT, i % 2 ? 'd-checker2' : 'd-checker');
 
   S.dimH(0, W, 0, `${fmt(W)}`, 18);
@@ -191,7 +168,7 @@ export function sectionDrawing(D) {
   S.dimV(0, 2 * H, W, `${fmt(2 * H)}`, 50);
   S.dimV(yF, 2 * H - yF, cx + D.R, `${fmt(D.closedInterior)}`, 12);
   return S.svg('Section — closed box (across, through the middle)',
-    `Felt ↔ felt ${fmt(D.closedInterior)} mm, felt → rim ${fmt(D.playDepth)} mm per half. Brass = hinge bore Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)}.`);
+    `Felt ↔ felt ${fmt(D.closedInterior)} mm, felt → rim ${fmt(D.playDepth)} mm per half. The felt is glued onto the bottom and sits in the groove with it; bar strip and divider stand on it. Brass = hinge bore Ø${fmt(p.hingeDia)} × ${fmt(p.hingeDepth)}.`);
 }
 
 /** Top view of the open board. */
@@ -201,20 +178,21 @@ export function topDrawing(D) {
   const Z = (z) => L - z; // near end (player side) at the bottom
   for (const sx of [1, -1]) {
     const X = (x) => sx * x;
-    S.path([[X(0), Z(0)], [X(W), Z(0)], [X(W), Z(L)], [X(0), Z(L)]], 'd-wood');
+    const wood = p.woodColor;
+    S.path([[X(0), Z(0)], [X(W), Z(0)], [X(W), Z(L)], [X(0), Z(L)]], 'd-wood', true, wood);
     S.path([[X(t), Z(t)], [X(W - t), Z(t)], [X(W - t), Z(L - t)], [X(t), Z(L - t)]], 'd-felt', true, p.feltColor);
-    if (p.barStrip > 0) S.path([[X(t), Z(t)], [X(t + p.barStrip), Z(t)], [X(t + p.barStrip), Z(L - t)], [X(t), Z(L - t)]], 'd-wood');
+    if (p.barStrip > 0) S.path([[X(t), Z(t)], [X(t + p.barStrip), Z(t)], [X(t + p.barStrip), Z(L - t)], [X(t), Z(L - t)]], 'd-wood', true, wood);
     if (D.hasTray) {
-      const tr = D.tray;
-      S.path([[X(D.x.div0), Z(t)], [X(D.x.div1), Z(t)], [X(D.x.div1), Z(L - t)], [X(D.x.div0), Z(L - t)]], 'd-wood');
-      for (const [z0, z1] of tr.crosses) S.path([[X(tr.x0), Z(z0)], [X(tr.x1), Z(z0)], [X(tr.x1), Z(z1)], [X(tr.x0), Z(z1)]], 'd-wood');
+      const tr = D.tray, sd = D.slots.depth, dd = D.slots.divDepth;
+      S.path([[X(D.x.div0), Z(t - sd)], [X(D.x.div1), Z(t - sd)], [X(D.x.div1), Z(L - t + sd)], [X(D.x.div0), Z(L - t + sd)]], 'd-wood', true, wood);
+      for (const [z0, z1] of tr.crosses) S.path([[X(tr.x0 - dd), Z(z0)], [X(tr.x1 + sd), Z(z0)], [X(tr.x1 + sd), Z(z1)], [X(tr.x0 - dd), Z(z1)]], 'd-wood', true, wood);
       for (const [z0, z1] of tr.ribs) S.path([[X(tr.x0), Z(z0)], [X(tr.x1), Z(z0)], [X(tr.x1), Z(z1)], [X(tr.x0), Z(z1)]], 'd-rib');
     }
     for (const z of D.hinge.z) S.circle(X(p.hingeOffset), Z(z), p.hingeDia / 2, 'd-brass');
   }
   for (const pt of D.points) {
     const sx = pt.tray === 'A' ? 1 : -1, hw = D.pointBase / 2;
-    const fill = pt.fill === 'wood' ? null : pt.fill === 'A' ? p.pointColorA : p.pointColorB;
+    const fill = pt.fill === 'wood' ? p.bottomColor : pt.fill === 'A' ? p.pointColorA : p.pointColorB;
     S.path([[sx * (pt.xc - hw), Z(pt.zBase)], [sx * (pt.xc + hw), Z(pt.zBase)], [sx * pt.xc, Z(pt.zTip)]], 'd-pointWood', true, fill);
   }
   for (const c of D.checkers) S.circle((c.tray === 'A' ? 1 : -1) * c.x, Z(c.z), D.R - 0.5, c.color === 'white' ? 'd-checker' : 'd-checker2');
@@ -232,26 +210,87 @@ export function topDrawing(D) {
 }
 
 /**
- * 1:1 cutting template for the ground felt of one half (cut two). Units are mm, so it prints at
- * true size and laser-cutter software imports it at scale. The triangles are also the inlay pieces.
+ * 1:1 cutting template for the ground felt of one half (cut two): one piece the size of the bottom panel,
+ * glued on edge to edge before the glue-up. Units are mm, so it prints at true size and laser-cutter software imports it at scale.
+ * The triangles are also the inlay pieces.
  */
 export function feltTemplate(D) {
-  const { t, fieldX, innerZ } = D;
-  const hb = D.pointBase / 2, x0 = D.x.field0;
+  const P = D.panel, X = P.w, Z = P.l;
+  const hb = D.pointBase / 2;
   const f = (v) => +v.toFixed(3);
   const tris = D.points.filter((q) => q.tray === 'A').map((pt) => {
-    const pts = [[pt.xc - hb, pt.zBase], [pt.xc + hb, pt.zBase], [pt.xc, pt.zTip]].map(([x, z]) => `${f(x - x0)},${f(z - t)}`);
+    const pts = [[pt.xc - hb, pt.zBase], [pt.xc + hb, pt.zBase], [pt.xc, pt.zTip]].map(([x, z]) => `${f(x - P.x0)},${f(z - P.z0)}`);
     return `  <polygon points="${pts.join(' ')}"/>`;
   });
   return `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Backgammon ground felt, one half (cut 2). ${fmt(fieldX)} × ${fmt(innerZ)} mm, 12 cut-outs ${fmt(D.pointBase)} × ${fmt(D.pl)} mm. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="${f(fieldX)}mm" height="${f(innerZ)}mm" viewBox="0 0 ${f(fieldX)} ${f(innerZ)}">
+<!-- Backgammon ground felt, one half (cut 2) = bottom panel size, ${fmt(X)} × ${fmt(Z)} mm, 12 cut-outs ${fmt(D.pointBase)} × ${fmt(D.pl)} mm.
+     Glue onto the bottom panel edge to edge. Left edge = hinge wall (bar side). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="${f(X)}mm" height="${f(Z)}mm" viewBox="0 0 ${f(X)} ${f(Z)}">
 <g fill="none" stroke="#ff0000" stroke-width="0.1">
-  <rect x="0" y="0" width="${f(fieldX)}" height="${f(innerZ)}"/>
+  <rect x="0" y="0" width="${f(X)}" height="${f(Z)}"/>
 ${tris.join('\n')}
 </g>
 </svg>
 `;
+}
+
+/**
+ * Inside face of a wall (or the divider) with its routed groove and slots, for laying out the router
+ * cuts. `groove` = [u0, u1] or null, `slots` = [[u0, u1]] running from `v0` to the top.
+ */
+function faceDrawing({ len, h, t, groove, gu, zone, slots, v0, title, note, baselines }) {
+  const stopped = groove && groove[0] > 1e-9;
+  const S = new Sheet({ x0: 0, x1: len, y0: 0, y1: h, width: 460, pad: [34, 58, stopped ? 52 : 34, 58] });
+  S.rect(0, 0, len, h, 'd-wood');
+  if (baselines) { S.line(t, 0, t, h, 'd-scribe'); S.line(len - t, 0, len - t, h, 'd-scribe'); }
+  if (groove) {
+    S.rect(groove[0], gu, groove[1], zone, 'd-cut');
+    S.dimV(0, gu, 0, fmt(gu), -12);
+    S.dimV(gu, zone, 0, fmt(zone - gu), -34);
+    if (stopped) S.dimH(0, groove[0], 0, fmt(groove[0]), 16);
+  }
+  slots.forEach(([a, b], i) => {
+    S.rect(a, v0, b, h, 'd-cut');
+    S.text((a + b) / 2, h, fmt(a), { cls: 'd-dt', dy: i % 2 ? -18 : -6 });
+  });
+  if (slots.length) S.dimV(v0, h, len, fmt(h - v0), 12);
+  S.dimH(0, len, 0, fmt(len), stopped ? 32 : 16);
+  return S.svg(title, note);
+}
+
+/** Router layout of the bottom groove and the divider slots: inside faces of the walls and the divider. */
+export function slotDrawings(D) {
+  const { t, h, p } = D, J = D.joint, Sl = D.slots;
+  const base = { t, h, gu: J.gu, zone: J.zone, v0: Sl.v0 };
+  const face = (id) => {
+    const w = D.walls.find((q) => q.id === id), pin = w.joint === 'pin';
+    return { ...base, len: w.len, baselines: true, groove: pin ? [J.stop, w.len - J.stop] : [0, w.len], slots: Sl.walls[id], pin };
+  };
+  const grooveNote = (pin) => `Groove ${fmt(J.gw)} × ${fmt(J.gd)} deep, ${fmt(J.gu)} mm above the bottom edge, `
+    + (pin ? `stopped ${fmt(J.stop)} mm before each end (its round end stays inside the half-pin). ` : 'through (it runs out in the half-pin sockets). ');
+  const out = [];
+  const end = face('far');
+  out.push(faceDrawing({
+    ...end, title: `Inside face — end wall (${end.pin ? 'pins' : 'tails'}), hinge-wall end on the left`,
+    note: grooveNote(end.pin) + (D.hasTray ? `Divider slot ${fmt(p.dividerT)} × ${fmt(Sl.depth)} deep, from the rim down to ${fmt(Sl.v0)} mm. ` : '')
+      + 'Both end walls of a half are the same, measured from the hinge-wall end. Red dashed = dovetail baselines.',
+  }));
+  const front = face('front');
+  out.push(faceDrawing({
+    ...front, title: `Inside face — front wall (${front.pin ? 'pins' : 'tails'}), far end on the left`,
+    note: grooveNote(front.pin) + (Sl.walls.front.length ? `Cross-divider slots ${fmt(p.crossT)} × ${fmt(Sl.depth)} deep, from the rim down to ${fmt(Sl.v0)} mm; numbers = slot start from the far end. ` : '')
+      + 'The hinge wall is grooved the same way, without slots.',
+  }));
+  if (D.hasTray && Sl.divider.length) {
+    const off = t - Sl.depth;
+    out.push(faceDrawing({
+      len: D.innerZ + 2 * Sl.depth, h: D.playDepth, t, groove: null, slots: Sl.divider.map(([a, b]) => [a - off, b - off]), v0: 0,
+      title: 'Tray divider — tray side',
+      note: `${fmt(p.dividerT)} mm thick; cross-divider slots ${fmt(p.crossT)} × ${fmt(Sl.divDepth)} deep, full height; numbers = slot start from its end. `
+        + `Its ends go ${fmt(Sl.depth)} mm into the end walls' slots.`,
+    }));
+  }
+  return out.join('');
 }
 
 // ---------------------------------------------------------------- router templates

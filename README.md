@@ -1,9 +1,11 @@
 # Backgammon board — parametric designer
 
 A small browser tool for designing a wooden backgammon case: two dovetailed trays with bear-off
-trays, cylinder hinges (Einbohrscharniere), and a solid-wood bottom held by interlocking table-saw
-grooves (or a stepped lap). The points are cut out of the ground felt, so the bottom shows through (or is inlaid with
-felt); a 1:1 SVG felt template can be downloaded from the Drawings tab.
+trays, cylinder hinges (Einbohrscharniere), and a solid-wood bottom floating in a routed groove.
+One piece of felt is glued onto the whole bottom before the glue-up and goes into the groove with it;
+the bar strip and the tray dividers stand on it, the dividers in routed slots. The points are cut out of the felt, so the bottom shows through (or is
+inlaid with felt); a 1:1 SVG felt template can be downloaded from the Drawings tab. Frame and bottom
+can be different woods (colours under *Material & look*).
 Change any dimension and the 3D model, cut list, drawings and build steps update immediately.
 
 ## Run
@@ -23,8 +25,8 @@ and build steps still work.
 | File | Purpose |
 |---|---|
 | `src/model.js` | **All the logic.** Parameters, derived dimensions, dovetail layout, BOM, checks, Markdown/CSV export. Pure JS, no DOM: `node -e "import('./src/model.js').then(m => console.log(m.compute({})))"` |
-| `src/viewer.js` | three.js scene: walls with real dovetails and the bottom joint (grooves or stepped lap), bottom panel with its edge profile, felt, points, hinges, checkers; lid animation, exploded view and section cut |
-| `src/drawings.js` | Dimensioned SVG drawings: wall/bottom joint detail, dovetail layout, router templates, closed section, top view; 1:1 laser files (felt, router templates) |
+| `src/viewer.js` | three.js scene: walls with real dovetails, the bottom groove and the divider slots, the floating bottom, felt, points, slotted dividers, hinges, checkers; lid animation, exploded view and section cut |
+| `src/drawings.js` | Dimensioned SVG drawings: bottom groove detail, inside faces with the groove and slot layout, dovetail layout, router templates, closed section, top view; 1:1 laser files (felt, router templates) |
 | `src/app.js` | Parameter form, tabs, persistence, export buttons |
 
 Parameters are saved in `localStorage` and in the URL hash (only values that differ from the
@@ -51,24 +53,23 @@ The doubling cube sits in the middle bay of the right half, the two pairs of dic
 - **Playing field per half** = 6 points + margins; inner length = 2 points + gap + margins.
   The bear-off tray (divider + tray width) sits on the outer side of each half.
 - **Depth:** a stack of *N* checkers (+ clearance) must fit either between the two felts of the closed
-  box (default) or in each open half. Wall height = felt-to-rim depth + felt + joint height
-  (2k for the grooves, k for the stepped lap).
-- **Bottom joint** (setting *Bottom joint → Joint*). The bottom is solid wood; its edge sits r1 in
-  from the outside and the walls stand r2 above the table → the reveal. s is the clearance that takes
-  the bottom's seasonal swelling (checked). Panel size = outer size − 2 r1.
-  - **interlocking grooves, one saw setup:** fence k (kerf) from the blade, blade height
-    g = t − r1 + s for walls and bottom. The wall's lip and the bottom's tongue hook over t − r1,
-    which leaves only r1 − s of wall outside the groove. Panel thickness = r2 + 2k.
-  - **stepped lap — two latches, one k:** each part gets one k-high step, cut in one pass with a
-    sacrificial fence touching the blade. The walls sit on the bottom's r2 lip (wall latch a) and
-    the bottom reaches under the walls (bottom latch b), with a + s + b = t − r1. Blade heights:
-    walls b + s, bottom a + s — equal latches (the default) need only one. Panel thickness = r2 + k.
-    Nothing hooks, so the bottom goes in from below after the glue-up and is glued only in the middle
-    of its short ends (optionally screwed through slots along the long sides).
+  box (default) or in each open half. Wall height = felt-to-rim depth + groove width (bottom
+  + felt) + groove offset; the walls stand on the table.
+- **Bottom** (group *Bottom & slots (routed)*). A solid-wood panel with the felt glued on edge to
+  edge, floating in a groove routed into the inside face of all four walls (straight bit Ø = groove
+  width = bottom + felt thickness, fence = groove offset from the bottom edge, bit height = groove
+  depth). No glue: s is the clearance at the groove's floor that takes the bottom's seasonal
+  swelling (checked), and the bottom must stay ≥ 2 mm in the groove when it has shrunk. Panel size = inner size + 2 × (depth − s).
+  The groove runs through in the tail boards (it comes out in the half-pin sockets) and is stopped
+  t − depth before the ends in the pin boards, so it stays hidden inside the bottom half-pins.
+- **Felt & dividers:** one felt per half, the size of the bottom panel, glued onto it on the bench
+  before the glue-up (so the inside of the walls is finished first). Bar strip, tray divider and
+  cross dividers stand on it. The divider sits in slots in the end walls, the cross dividers in
+  slots in the front wall and in the divider (at most half its thickness deep). Wall slots run from
+  the rim down to the felt's top, so the dividers slide in from above after the glue-up.
 - **Dovetails:** laid out on the outside face from the bottom edge: bottom half-pin, tails and pins,
-  top half-pin. The bottom half-pin must be ≥ the joint height + 1 (2k + 1 for the grooves, k + 1 for
-  the lap) so the through-cut runs out inside it. Cut by router (default) the slope is the dovetail
-  bit's angle; by hand it is free.
+  top half-pin. The bottom half-pin must be ≥ groove offset + groove width + 1 so the groove runs
+  out inside it. Cut by router (default) the slope is the dovetail bit's angle; by hand it is free.
 
 ## Router templates (laser cutter)
 
@@ -108,7 +109,8 @@ dovetails the Leigh / Keller way, with a hand router and a guide bushing:
 - **Hinge geometry** (bore depth, distance from the outside face) — the defaults are placeholders
   for a Ø10 mm 180° cylinder hinge. Enter the values from your hinge's datasheet.
 - **Checker thickness** — measure your set; it drives the box depth.
-- **Saw kerf** — measure your blade; it drives the bottom joint.
+- **Bottom + felt vs. groove** — measure your felt (it varies) and plane the bottom so it slides into
+  a test groove with a felt scrap on top; router bits often cut slightly over or under their nominal Ø.
 - **Router bits, bushing, laser kerf** — measure the dovetail bit's tip Ø, the bushing's outside Ø
   (and that its bore clears the bit), and the laser's kerf on a test square. Rout a test corner in
   offcuts before the real walls.

@@ -156,9 +156,9 @@ class PrismBuilder {
   }
 }
 
-/** One wall in its own (u, v, w) frame: body + dovetails, with the bottom joint (grooves / step) cut out. */
+/** One wall in its own (u, v, w) frame: body + dovetails, with the bottom groove and the divider slots cut out. */
 function buildWall(D, wall) {
-  const { t, h } = D, zone = D.joint.zone;
+  const { t, h } = D, J = D.joint, zone = J.zone;
   const bands = D.joint.wall.map(([v0, v1, wm]) => [v0, v1, Math.max(0.05, Math.min(t, wm))]);
   const len = wall.len;
   const B = new PrismBuilder();
@@ -172,9 +172,18 @@ function buildWall(D, wall) {
     B.prism(clipBox(poly, -BIG, BIG, zone, BIG), u0, u1, AX_WVU);
   };
 
-  // Single closed solids wherever possible (no internal faces → clean section caps).
+  // Body between the dovetail baselines, split along u where the divider slots are (rim down to v0).
   const minV = (poly) => Math.min(...poly.map((q) => q[1]));
-  B.prism(wallProfile(D, [[t, h], [0, h]]), t, len - t, AX_WVU);
+  const { depth: sd, v0 } = D.slots;
+  const full = wallProfile(D, [[t, h], [0, h]]);
+  const slotted = wallProfile(D, [[t, v0], [t - sd, v0], [t - sd, h], [0, h]]);
+  let u = t;
+  for (const [a, b] of [...D.slots.walls[wall.id]].sort((p, q) => p[0] - q[0])) {
+    B.prism(full, u, a, AX_WVU);
+    B.prism(slotted, a, b, AX_WVU);
+    u = b;
+  }
+  B.prism(full, u, len - t, AX_WVU);
   for (const end of [0, 1]) {
     if (wall.joint === 'tail') {
       const uEnd = end ? len : 0, uBase = end ? len - t : t;
@@ -187,44 +196,15 @@ function buildWall(D, wall) {
       const u0 = end ? len - t : 0;
       pinPolys(D).forEach((poly, i) => {
         const top = Math.min(poly[2][1], poly[3][1]);
-        if (i === 0 && top > zone + 1e-6) { // bottom half-pin with the joint notch
-          B.prism(wallProfile(D, [poly[2], poly[3]]), u0, u0 + t, AX_WVU);
+        if (i === 0 && top > zone + 1e-6) { // bottom half-pin: the groove stops J.stop short of the end
+          const notched = wallProfile(D, [poly[2], poly[3]]);
+          if (end) { B.prism(notched, len - t, len - J.stop, AX_WVU); B.prism(poly, len - J.stop, len, AX_WVU); }
+          else { B.prism(poly, 0, J.stop, AX_WVU); B.prism(notched, J.stop, t, AX_WVU); }
         } else if (minV(poly) >= zone - 1e-9) B.prism(poly, u0, u0 + t, AX_WVU);
         else bandsWV(poly, u0, u0 + t);
       });
     }
   }
-  return B;
-}
-
-/**
- * Bottom panel as one closed solid: a stack of horizontal bands, each inset from the box's outer
- * faces by its own amount (the edge profile of the joint), joined by horizontal rings.
- */
-function buildPanel(D) {
-  const { tb, W, L } = D, bands = D.joint.panel;
-  const B = new PrismBuilder();
-  const Q = (d) => [d, W - d, d, L - d]; // [x0, x1, z0, z1]
-  const rect = (q, y) => [[q[0], y, q[2]], [q[1], y, q[2]], [q[1], y, q[3]], [q[0], y, q[3]]];
-  const sides = (q, y0, y1) => {
-    const [x0, x1, z0, z1] = q;
-    B.face([[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]], [-1, 0, 0]);
-    B.face([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [1, 0, 0]);
-    B.face([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0, 0, -1]);
-    B.face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
-  };
-  const ring = (qa, qb, y, ny) => {
-    const A = rect(qa, y), C = rect(qb, y);
-    for (let i = 0; i < 4; i++) B.face([A[i], A[(i + 1) % 4], C[(i + 1) % 4], C[i]], [0, ny, 0]);
-  };
-  B.face(rect(Q(bands[0][2]), 0), [0, -1, 0]);
-  B.face(rect(Q(bands.at(-1)[2]), tb), [0, 1, 0]);
-  bands.forEach(([y0, y1, d], i) => {
-    sides(Q(d), y0, y1);
-    const next = bands[i + 1];
-    // narrower band above → this band's top shows (groove floor); wider → its underside (groove ceiling)
-    if (next && Math.abs(next[2] - d) > 1e-9) ring(Q(d), Q(next[2]), y1, next[2] > d ? 1 : -1);
-  });
   return B;
 }
 
@@ -434,11 +414,11 @@ export class Viewer {
     this.D = D;
     const { p } = D;
     this.mats.wood.color.set(p.woodColor);
-    this.mats.panel.color.set(p.woodColor);
+    this.mats.panel.color.set(p.bottomColor);
     this.mats.felt.color.set(p.feltColor);
     this.mats.pointA.color.set(p.pointColorA);
     this.mats.pointB.color.set(p.pointColorB);
-    // Same wood everywhere, so the section caps use different shades to tell walls, strips and bottom apart.
+    // The section caps use different shades to tell walls, strips and bottom apart (the woods may be the same).
     const shade = { strip: 0.38, panel: 0.3 };
     for (const [key, cap] of Object.entries(this.caps)) {
       cap.color.copy(this.mats[key === 'strip' ? 'wood' : key].color).multiplyScalar(shade[key] ?? 0.5);
@@ -481,7 +461,7 @@ export class Viewer {
   }
 
   _tray(D, which) {
-    const { p, t, tb, L, H } = D;
+    const { p, t, W, L, H } = D, J = D.joint, yF = D.y.felt;
     const g = new THREE.Group();
     const add = (obj, dir) => {
       obj.traverse((o) => { if (o.isMesh && !o.userData.cap) { o.castShadow = true; o.receiveShadow = true; } });
@@ -499,40 +479,40 @@ export class Viewer {
       add(this._solid(geo, 'wood'), w.explode);
     });
 
-    add(this._solid(buildPanel(D).geometry({ grain: 2, uvOff: [seed, 0.5] }), 'panel'), [0, -1, 0]);
-
-    if (p.barStrip > 0) {
-      const geo = new PrismBuilder().box(t, t + p.barStrip, tb, H, t, L - t).geometry({ grain: 2, uvOff: [seed + 0.1, 0.2] });
-      add(this._solid(geo, 'wood', 'strip'), [0.6, 0.9, 0]);
-    }
-    if (D.hasTray) {
-      const geo = new PrismBuilder().box(D.x.div0, D.x.div1, tb, H, t, L - t).geometry({ grain: 2, uvOff: [seed + 0.6, 0.7] });
-      add(this._solid(geo, 'wood', 'strip'), [0, 0.9, 0]);
-    }
+    // The bottom with its felt glued on edge to edge floats in the groove; they explode together.
+    const P = D.panel, yP = D.y.panelTop;
+    add(this._solid(new PrismBuilder().box(P.x0, P.x1, J.gu, yP, P.z0, P.z1).geometry({ grain: 2, uvOff: [seed, 0.5] }), 'panel'), [0, -1, 0]);
 
     // Ground felt with the points cut out; the bottom shows through or a felt inlay fills the hole.
     const feltGeo = (b) => b.geometry({ grain: 1, endTint: 1, endScale: 1 / 40 });
     const tris = pointTriangles(D, which);
-    const field = [[D.x.field0, t], [D.x.field1, t], [D.x.field1, L - t], [D.x.field0, L - t]];
-    add(this._solid(feltGeo(new PrismBuilder().prism(field, tb, tb + p.feltT, AX_XZY, tris.map((q) => q.tri))), 'felt'), [0, 1.6, 0]);
+    const field = [[P.x0, P.z0], [P.x1, P.z0], [P.x1, P.z1], [P.x0, P.z1]];
+    add(this._solid(feltGeo(new PrismBuilder().prism(field, yP, yF, AX_XZY, tris.map((q) => q.tri))), 'felt'), [0, -1, 0]);
     for (const key of ['A', 'B']) {
       const mine = tris.filter((q) => q.fill === key);
       if (!mine.length) continue;
       const b = new PrismBuilder();
-      for (const q of mine) b.prism(q.tri, tb, tb + p.feltT, AX_XZY);
-      add(this._solid(feltGeo(b), `point${key}`), [0, 1.6, 0]);
-    }
-    if (D.hasTray) {
-      const m = this._solid(new THREE.BoxGeometry(D.x.tray1 - D.x.div1, p.feltT, L - 2 * t), 'felt');
-      m.position.set((D.x.div1 + D.x.tray1) / 2, tb + p.feltT / 2, L / 2);
-      add(m, [0, 1.6, 0]);
+      for (const q of mine) b.prism(q.tri, yP, yF, AX_XZY);
+      add(this._solid(feltGeo(b), `point${key}`), [0, -1, 0]);
     }
 
+    // Bar strip and dividers stand on the felt; the dividers sit in routed slots.
+    if (p.barStrip > 0) {
+      const geo = new PrismBuilder().box(t, t + p.barStrip, yF, H, t, L - t).geometry({ grain: 2, uvOff: [seed + 0.1, 0.2] });
+      add(this._solid(geo, 'wood', 'strip'), [0.6, 0.9, 0]);
+    }
     if (D.hasTray) {
-      const tr = D.tray, yF = D.y.felt;
+      const { depth: sd, divDepth: dd } = D.slots, x0 = D.x.div0, x1 = D.x.div1;
+      const plan = [[x0, t - sd], [x1, t - sd]];
+      for (const [a, b] of [...D.slots.divider].sort((q, r) => q[0] - r[0])) plan.push([x1, a], [x1 - dd, a], [x1 - dd, b], [x1, b]);
+      plan.push([x1, L - t + sd], [x0, L - t + sd]);
+      const geo = new PrismBuilder().prism(plan, yF, H, AX_XZY).geometry({ grain: 2, uvOff: [seed + 0.6, 0.7] });
+      add(this._solid(geo, 'wood', 'strip'), [0, 0.9, 0]);
+
+      const tr = D.tray;
       tr.crosses.forEach(([z0, z1], i) => {
-        const geo = new PrismBuilder().box(tr.x0, tr.x1, yF, H, z0, z1).geometry({ grain: 0, uvOff: [seed + i * 0.17, 0.3] });
-        add(this._solid(geo, 'wood', 'strip'), [0, 1.9, 0]);
+        const g = new PrismBuilder().box(tr.x0 - dd, tr.x1 + sd, yF, H, z0, z1).geometry({ grain: 0, uvOff: [seed + i * 0.17, 0.3] });
+        add(this._solid(g, 'wood', 'strip'), [0, 1.9, 0]);
       });
       if (tr.ribs.length) {
         const b = new PrismBuilder();
